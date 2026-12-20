@@ -15,8 +15,10 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
   - **Encrypted Saved Credentials**: Save server logins once (`0600` vault) for seamless auto-reconnect.
   - **Folder Favourites**: Pin folders to appear right at the top of Page 1.
   - **Full File Operations**: Copy, Cut, Paste (cross-protocol transfers, Merge / Overwrite conflict resolution), Multi-Select, Copy Path to OS clipboard, and non-blocking async progress indicators with Cancel.
+  - **ZIP & RAR Support**: Built-in `.zip` and `.rar` archive inspection and extraction—both via the **Actions** menu (`Extract` and `Extract (Auto Subfolder)`) on TV & Phone and directly from the built-in **Archive Preview** modal (`EXTRACT`, `EXTRACT AUTO`).
 - **Built-in File Preview & Details**:
   - Opening text, code, config, markdown, or subtitle files opens a scrollable **Unicode Text Preview** (supports UTF-8 and legacy codepages like `cp1251` / `cp1253`).
+  - Opening `.zip` or `.rar` archives opens an **Archive Contents Preview** showing the entry list, smart subfolder hint, and one-click **`EXTRACT`** / **`EXTRACT AUTO`** actions.
   - Opening any other file displays a **File Details** card with size, protocol, path, Copy Path, and **Open With System App**.
 - **Cyrillic, Greek & Legacy Server Encodings**:
   - Full UTF-8 Cyrillic/Greek/Latin-Extended UI rendering plus configurable default and per-mount fallback filename encoding (`auto`, `cp1251`, `cp1253`, `koi8-r`, `iso-8859-7`, `cp1250`–`cp1257`).
@@ -27,7 +29,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 | Input | Action |
 |---|---|
 | `Up` / `Down` | Move through files & folders |
-| `Right` | Enter Actions Rail (`Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
+| `Right` | Enter Actions Rail (`Extract` / `Extract (Auto)` on `.zip`/`.rar`, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
 | `Left` | Return from Actions Rail to File List |
 | `Enter` / `Space` / Gamepad `A` | Open folder/file (or toggle item in Select mode) |
 | `Escape` / `Backspace` / Gamepad `B` | Go up / close modal / exit Select mode |
@@ -41,7 +43,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 |---|---|
 | **Tap** | Open folder, preview file, or toggle selection in Select mode |
 | **Drag vertically** | Scroll file list or text preview smoothly |
-| **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
+| **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (`Extract Here` / `Extract (Auto Subfolder)` for `.zip`/`.rar`, plus Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
 | **Tap `< BACK`** | Go up one folder |
 | **Tap `SET` / `ENC` pill** | Open Settings or cycle filename encoding |
 

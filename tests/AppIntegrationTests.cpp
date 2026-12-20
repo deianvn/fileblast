@@ -392,6 +392,80 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     app.dispatchTouch(TouchEventPhase::Up, 435.0f, 25.0f);
     FB_REQUIRE(app.activeModal() == ActiveModal::Settings, "Tap 'SET' opened FileBlast Settings on Phone");
     app.renderSingleFrame();
+    app.dispatchCommand(UiCommand::Back);
+
+    // 6. Create a ZIP archive in 'copied' and verify Archive Preview + EXTRACT AUTO button!
+    {
+        auto crc32Fn = [](const std::uint8_t* data, std::size_t len) {
+            std::uint32_t crc = 0xFFFFFFFFu;
+            for (std::size_t i = 0; i < len; ++i) {
+                crc ^= data[i];
+                for (int b = 0; b < 8; ++b) crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+            }
+            return ~crc;
+        };
+        std::vector<std::uint8_t> z;
+        auto p16 = [&](std::uint16_t v) { z.push_back(v & 0xFFu); z.push_back((v >> 8) & 0xFFu); };
+        auto p32 = [&](std::uint32_t v) {
+            z.push_back(v & 0xFFu); z.push_back((v >> 8) & 0xFFu);
+            z.push_back((v >> 16) & 0xFFu); z.push_back((v >> 24) & 0xFFu);
+        };
+        const std::vector<std::pair<std::string, std::string>> entries {
+            { "first.txt", "FIRST" }, { "second.txt", "SECOND" }
+        };
+        std::vector<std::uint32_t> offs, crcs;
+        for (const auto& [name, body] : entries) {
+            offs.push_back(static_cast<std::uint32_t>(z.size()));
+            const std::uint32_t c = crc32Fn(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+            crcs.push_back(c);
+            p32(0x04034B50u); p16(20); p16(0x0800); p16(0); p16(0); p16(0);
+            p32(c); p32(static_cast<std::uint32_t>(body.size())); p32(static_cast<std::uint32_t>(body.size()));
+            p16(static_cast<std::uint16_t>(name.size())); p16(0);
+            z.insert(z.end(), name.begin(), name.end());
+            z.insert(z.end(), body.begin(), body.end());
+        }
+        const std::uint32_t cdStart = static_cast<std::uint32_t>(z.size());
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto& [name, body] = entries[i];
+            p32(0x02014B50u); p16(20); p16(20); p16(0x0800); p16(0); p16(0); p16(0);
+            p32(crcs[i]); p32(static_cast<std::uint32_t>(body.size())); p32(static_cast<std::uint32_t>(body.size()));
+            p16(static_cast<std::uint16_t>(name.size())); p16(0); p16(0); p16(0); p16(0); p32(0);
+            p32(offs[i]);
+            z.insert(z.end(), name.begin(), name.end());
+        }
+        const std::uint32_t cdSize = static_cast<std::uint32_t>(z.size()) - cdStart;
+        p32(0x06054B50u); p16(0); p16(0);
+        p16(static_cast<std::uint16_t>(entries.size())); p16(static_cast<std::uint16_t>(entries.size()));
+        p32(cdSize); p32(cdStart); p16(0);
+
+        FB_REQUIRE(app.fileSystem().localResource(destDir / "photos.zip").writeAll(z).ok(), "Write photos.zip");
+    }
+    FB_REQUIRE(app.browserController()->refresh(), "Refresh copied folder");
+    int zipRow = -1;
+    for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+        if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "photos.zip") {
+            zipRow = i;
+            break;
+        }
+    }
+    FB_REQUIRE(zipRow >= 0, "photos.zip visible in FileBlast");
+    app.browserController()->activateFileRow(zipRow);
+    FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Opening photos.zip opened Archive Preview");
+    FB_REQUIRE(
+        app.activePreview().has_value() && app.activePreview()->isArchivePreview &&
+            app.activePreview()->archiveEntryCount == 2,
+        "Archive Preview inspected 2 ZIP entries"
+    );
+    app.renderSingleFrame();
+    // Default button is 2 (CLOSE); Left moves to 1 (EXTRACT AUTO); Confirm extracts into photos/!
+    app.dispatchCommand(UiCommand::Left);
+    app.dispatchCommand(UiCommand::Confirm);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Archive Preview closed after starting extract");
+    FB_REQUIRE(
+        std::filesystem::exists(destDir / "photos" / "first.txt") &&
+            std::filesystem::exists(destDir / "photos" / "second.txt"),
+        "EXTRACT AUTO created photos/ subfolder and extracted both files"
+    );
 
     (void)readmeSlot;
     app.shutdown();

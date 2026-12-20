@@ -1,5 +1,7 @@
 #include "core/FilePreview.hpp"
 
+#include <kitfs/Archive.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -155,6 +157,50 @@ FilePreviewData loadFilePreview(
     } else {
         out.formattedSize = "Unknown";
         out.modifiedText = "Unknown";
+    }
+
+    if (resource.isArchive()) {
+        out.isArchivePreview = true;
+        const auto fmt = kitfs::detectArchiveFormat(out.displayName);
+        out.category = (fmt == kitfs::ArchiveFormat::Rar) ? "RAR Archive" : "ZIP Archive";
+        auto entriesRes = resource.listArchiveEntries(fallbackEncoding);
+        if (!entriesRes) {
+            out.previewError = entriesRes.error().message;
+            return out;
+        }
+        out.archiveEntryCount = entriesRes->size();
+        const auto singleTop = kitfs::detectSingleTopLevelFolder(*entriesRes);
+        if (singleTop.has_value()) {
+            out.archiveSmartFolderHint = "Auto subfolder: uses '" + *singleTop + "/'";
+        } else {
+            out.archiveSmartFolderHint =
+                "Auto subfolder: creates '" + kitfs::archiveStemName(out.displayName) + "/'";
+        }
+
+        out.textLines.push_back(
+            std::to_string(out.archiveEntryCount) + " item(s)  |  " + out.archiveSmartFolderHint
+        );
+        out.textLines.push_back("------------------------------------------------");
+        constexpr std::size_t kMaxListedEntries = 380;
+        const std::size_t limit = std::min(entriesRes->size(), kMaxListedEntries);
+        for (std::size_t i = 0; i < limit; ++i) {
+            const auto& e = (*entriesRes)[i];
+            if (e.isDirectory) {
+                out.textLines.push_back("[DIR]  " + e.path + "/");
+            } else {
+                std::string line = e.path + "  (" + formatHumanFileSize(e.uncompressedSize) + ")";
+                if (e.isEncrypted) line += " [LOCKED]";
+                out.textLines.push_back(std::move(line));
+            }
+        }
+        if (entriesRes->size() > kMaxListedEntries) {
+            out.truncated = true;
+            out.textLines.push_back(
+                "... +" + std::to_string(entriesRes->size() - kMaxListedEntries) + " more item(s)"
+            );
+        }
+        out.isTextPreview = true;
+        return out;
     }
 
     if (!isTextPreviewExtension(out.displayName)) {

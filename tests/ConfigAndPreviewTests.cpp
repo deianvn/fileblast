@@ -90,6 +90,60 @@ void testFilePreviewTextCp1251AndBinaryMetadata() {
     FB_REQUIRE(vidPrev.category == "Video", "MKV classified as Video");
     FB_REQUIRE(vidPrev.sizeBytes == binBytes.size(), "Exact byte size reported");
 
+    // 4. ZIP archive preview -> lists entries & shows smart Auto Subfolder hint!
+    auto makeStoredZip = [](const std::vector<std::pair<std::string, std::string>>& files) {
+        auto crc32Fn = [](const std::uint8_t* data, std::size_t len) {
+            std::uint32_t crc = 0xFFFFFFFFu;
+            for (std::size_t i = 0; i < len; ++i) {
+                crc ^= data[i];
+                for (int b = 0; b < 8; ++b) crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+            }
+            return ~crc;
+        };
+        std::vector<std::uint8_t> buf;
+        auto p16 = [&](std::uint16_t v) { buf.push_back(v & 0xFFu); buf.push_back((v >> 8) & 0xFFu); };
+        auto p32 = [&](std::uint32_t v) {
+            buf.push_back(v & 0xFFu); buf.push_back((v >> 8) & 0xFFu);
+            buf.push_back((v >> 16) & 0xFFu); buf.push_back((v >> 24) & 0xFFu);
+        };
+        std::vector<std::uint32_t> offs, crcs;
+        for (const auto& [name, body] : files) {
+            offs.push_back(static_cast<std::uint32_t>(buf.size()));
+            const std::uint32_t c = crc32Fn(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+            crcs.push_back(c);
+            p32(0x04034B50u); p16(20); p16(0x0800); p16(0); p16(0); p16(0);
+            p32(c); p32(static_cast<std::uint32_t>(body.size())); p32(static_cast<std::uint32_t>(body.size()));
+            p16(static_cast<std::uint16_t>(name.size())); p16(0);
+            buf.insert(buf.end(), name.begin(), name.end());
+            buf.insert(buf.end(), body.begin(), body.end());
+        }
+        const std::uint32_t cdStart = static_cast<std::uint32_t>(buf.size());
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const auto& [name, body] = files[i];
+            p32(0x02014B50u); p16(20); p16(20); p16(0x0800); p16(0); p16(0); p16(0);
+            p32(crcs[i]); p32(static_cast<std::uint32_t>(body.size())); p32(static_cast<std::uint32_t>(body.size()));
+            p16(static_cast<std::uint16_t>(name.size())); p16(0); p16(0); p16(0); p16(0); p32(0);
+            p32(offs[i]);
+            buf.insert(buf.end(), name.begin(), name.end());
+        }
+        const std::uint32_t cdSize = static_cast<std::uint32_t>(buf.size()) - cdStart;
+        p32(0x06054B50u); p16(0); p16(0);
+        p16(static_cast<std::uint16_t>(files.size())); p16(static_cast<std::uint16_t>(files.size()));
+        p32(cdSize); p32(cdStart); p16(0);
+        return buf;
+    };
+    auto zipRes = fs.localResource(root / "bundle.zip");
+    FB_REQUIRE(zipRes.writeAll(makeStoredZip({
+        { "a.txt", "AAA" },
+        { "sub/b.txt", "BBBB" }
+    })).ok(), "Write bundle.zip");
+    const auto zipPrev = loadFilePreview(zipRes, kitfs::TextEncoding::Auto);
+    FB_REQUIRE(zipPrev.isArchivePreview, "ZIP flagged as archive preview");
+    FB_REQUIRE(zipPrev.isTextPreview, "ZIP renders entry listing in preview box");
+    FB_REQUIRE(zipPrev.category == "ZIP Archive", "ZIP category set");
+    FB_REQUIRE(zipPrev.archiveEntryCount == 2, "2 entries listed");
+    FB_REQUIRE(zipPrev.archiveSmartFolderHint.find("bundle/") != std::string::npos, "Smart subfolder hint shown");
+
     std::filesystem::remove_all(root);
 }
 

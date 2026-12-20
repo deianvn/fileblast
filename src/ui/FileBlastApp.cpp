@@ -1092,7 +1092,19 @@ void FileBlastApp::handlePreviewCommand(platform::UiCommand cmd) {
         previewState_.focusedButton = (previewState_.focusedButton + 1) % 3;
         break;
     case platform::UiCommand::Confirm:
-        if (previewState_.focusedButton == 0) {
+        if (previewData_->isArchivePreview && previewResource_.has_value() && browserView_) {
+            if (previewState_.focusedButton == 0) {
+                const kitfs::Uri uri = previewResource_->uri();
+                activeModal_ = ActiveModal::None;
+                (void)browserView_->controller().extractArchiveUri(uri, kitfs::ExtractMode::Here);
+            } else if (previewState_.focusedButton == 1) {
+                const kitfs::Uri uri = previewResource_->uri();
+                activeModal_ = ActiveModal::None;
+                (void)browserView_->controller().extractArchiveUri(uri, kitfs::ExtractMode::AutoSubfolder);
+            } else {
+                activeModal_ = ActiveModal::None;
+            }
+        } else if (previewState_.focusedButton == 0) {
             openPreviewExternally();
         } else if (previewState_.focusedButton == 1) {
             (void)SDL_SetClipboardText(previewData_->copyablePath.c_str());
@@ -1569,7 +1581,9 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
     const int btnY = my + mh - 58;
     const int gap = 10;
     const int btnW = (mw - 36 - gap * 2) / 3;
-    constexpr std::array<const char*, 3> labels { "OPEN APP", "COPY PATH", "CLOSE" };
+    const std::array<const char*, 3> labels = p.isArchivePreview
+        ? std::array<const char*, 3> { "EXTRACT", "EXTRACT AUTO", "CLOSE" }
+        : std::array<const char*, 3> { "OPEN APP", "COPY PATH", "CLOSE" };
     for (int i = 0; i < 3; ++i) {
         const bool focused = (previewState_.focusedButton == i);
         const kit2d::Rect br { mx + 18 + i * (btnW + gap), btnY, btnW, 42 };

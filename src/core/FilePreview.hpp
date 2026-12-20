@@ -21,6 +21,9 @@ struct FilePreviewData {
     std::string formattedSize;
     std::string modifiedText;
     bool isTextPreview { false };
+    bool isArchivePreview { false };
+    std::size_t archiveEntryCount { 0 };
+    std::string archiveSmartFolderHint;
     bool truncated { false };
     std::vector<std::string> textLines;
     std::string previewError;
