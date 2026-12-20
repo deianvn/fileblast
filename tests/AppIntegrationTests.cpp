@@ -1,0 +1,410 @@
+#include "TestHarness.hpp"
+
+#include "ui/FileBlastApp.hpp"
+
+#include <kitfs/kitfs.hpp>
+
+#include <filesystem>
+#include <map>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+
+using namespace fileblast::core;
+using namespace fileblast::platform;
+using namespace fileblast::ui;
+
+class MockSmbFileBackend final : public kitfs::VfsBackend {
+public:
+    MockSmbFileBackend() {
+        // "Заметки.txt" in CP1251: C7 E0 EC E5 F2 EA E8
+        rawNoteName_ = "\xC7\xE0\xEC\xE5\xF2\xEA\xE8.txt";
+        // "Привет из FileBlast!" in CP1251
+        const std::string body = "\xCF\xF0\xE8\xE2\xE5\xF2 \xE8\xE7 FileBlast!\nSecond line";
+        files_["/Files/" + rawNoteName_] = std::vector<std::uint8_t>(body.begin(), body.end());
+        files_["/Files/Video.mkv"] = { 'M', 'K', 'V', '1', '2', '3' };
+    }
+
+    std::string name() const override { return "smb"; }
+    kitfs::BackendCapabilities capabilities() const noexcept override {
+        kitfs::BackendCapabilities caps;
+        caps.requiresConnection = true;
+        return caps;
+    }
+    bool buffersWritesUntilClose() const noexcept override { return false; }
+
+    kitfs::Result<void> connect(
+        const kitfs::Uri& endpoint,
+        const std::optional<kitfs::Credentials>& creds
+    ) override {
+        if (!creds.has_value() || creds->username != "user" || creds->password != "pass") {
+            return kitfs::Error::make(kitfs::ErrorCode::AuthRequired, "SMB login required");
+        }
+        connected_.insert(endpoint.endpointKey());
+        return kitfs::Result<void>::success();
+    }
+    void disconnect(const std::string& key) override { connected_.erase(key); }
+    bool isConnected(const std::string& key) const override { return connected_.count(key) > 0; }
+
+    kitfs::Result<std::vector<kitfs::Entry>> list(
+        const kitfs::Uri& directory,
+        const std::optional<kitfs::Credentials>& creds
+    ) override {
+        if (!creds.has_value() || creds->username != "user" || creds->password != "pass") {
+            return kitfs::Error::make(kitfs::ErrorCode::AuthRequired, "SMB login required");
+        }
+        std::vector<kitfs::Entry> out;
+        if (directory.path() == "/" || directory.smbShare().empty()) {
+            kitfs::Entry share;
+            share.name = "Files";
+            share.uri = directory.withoutCredentials().withPath("/Files").toString(false);
+            share.type = kitfs::EntryType::Directory;
+            out.push_back(std::move(share));
+            return out;
+        }
+        if (directory.path() == "/Files") {
+            for (const auto& [p, bytes] : files_) {
+                kitfs::Entry e;
+                e.name = p.substr(std::string("/Files/").size());
+                e.uri = directory.withoutCredentials().child(e.name).toString(false);
+                e.type = kitfs::EntryType::File;
+                e.size = bytes.size();
+                out.push_back(std::move(e));
+            }
+        }
+        return out;
+    }
+
+    kitfs::Result<kitfs::Entry> stat(
+        const kitfs::Uri& target,
+        const std::optional<kitfs::Credentials>& creds
+    ) override {
+        if (!creds.has_value() || creds->username != "user" || creds->password != "pass") {
+            return kitfs::Error::make(kitfs::ErrorCode::AuthRequired, "SMB login required");
+        }
+        if (target.path() == "/" || target.path() == "/Files") {
+            kitfs::Entry e;
+            e.name = target.smbShare().empty() ? target.host() : "Files";
+            e.uri = target.withoutCredentials().toString(false);
+            e.type = kitfs::EntryType::Directory;
+            return e;
+        }
+        const std::string key = "/Files/" + target.filename();
+        if (const auto it = files_.find(key); it != files_.end()) {
+            kitfs::Entry e;
+            e.name = target.filename();
+            e.uri = target.withoutCredentials().toString(false);
+            e.type = kitfs::EntryType::File;
+            e.size = it->second.size();
+            return e;
+        }
+        return kitfs::Error::make(kitfs::ErrorCode::NotFound, "Not found");
+    }
+
+    kitfs::Result<std::unique_ptr<kitfs::InputStream>> openRead(
+        const kitfs::Uri& target,
+        const std::optional<kitfs::Credentials>& creds
+    ) override {
+        if (!creds.has_value() || creds->username != "user" || creds->password != "pass") {
+            return kitfs::Error::make(kitfs::ErrorCode::AuthRequired, "SMB login required");
+        }
+        const std::string key = "/Files/" + target.filename();
+        const auto it = files_.find(key);
+        if (it == files_.end()) return kitfs::Error::make(kitfs::ErrorCode::NotFound, "Not found");
+        return std::unique_ptr<kitfs::InputStream>(new kitfs::MemoryInputStream(it->second));
+    }
+
+    kitfs::Result<std::unique_ptr<kitfs::OutputStream>> openWrite(
+        const kitfs::Uri&, kitfs::WriteMode, const std::optional<kitfs::Credentials>&
+    ) override {
+        return kitfs::Error::make(kitfs::ErrorCode::UnsupportedOperation, "Read-only");
+    }
+    kitfs::Result<void> mkdir(const kitfs::Uri&, const std::optional<kitfs::Credentials>&) override {
+        return kitfs::Result<void>::success();
+    }
+    kitfs::Result<void> remove(const kitfs::Uri&, bool, const std::optional<kitfs::Credentials>&) override {
+        return kitfs::Result<void>::success();
+    }
+    kitfs::Result<void> rename(
+        const kitfs::Uri&, const kitfs::Uri&, const std::optional<kitfs::Credentials>&
+    ) override {
+        return kitfs::Result<void>::success();
+    }
+
+private:
+    std::string rawNoteName_;
+    std::unordered_set<std::string> connected_;
+    std::map<std::string, std::vector<std::uint8_t>> files_;
+};
+
+void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
+    const auto dataDir = std::filesystem::temp_directory_path() / "fileblast_tv_integration_test";
+    std::filesystem::remove_all(dataDir);
+
+    auto mockSmb = std::make_shared<MockSmbFileBackend>();
+
+    {
+        LaunchOptions opts;
+        opts.dataDirOverride = dataDir;
+        opts.layoutOverride = LayoutPreference::Tv;
+        opts.hidden = true;
+
+        FileBlastApp app;
+        std::string err;
+        FB_REQUIRE(app.initialize(opts, &err), "Init FileBlast TV mode: " + err);
+        FB_REQUIRE(!app.isPhoneLayout(), "TV mode uses KitFS TV layout (Actions Rail)");
+
+        app.fileSystem().registerBackend("smb", mockSmb);
+        app.setFilenameEncoding(kitfs::TextEncoding::Cp1251);
+        app.renderSingleFrame();
+
+        // Open Add Source modal from Page 1
+        int addIdx = -1;
+        for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+            if (app.browserController()->rows()[static_cast<std::size_t>(i)].kind ==
+                kitfs::ui::BrowserRow::Kind::AddSourceAction) {
+                addIdx = i;
+                break;
+            }
+        }
+        FB_REQUIRE(addIdx >= 0, "Add Source row visible on Page 1");
+        app.browserController()->activateFileRow(addIdx);
+        FB_REQUIRE(app.activeModal() == ActiveModal::AddSource, "Add Source modal opened");
+        app.renderSingleFrame();
+
+        // Register SMB share with user/pass -> Save Login ON -> Add & Open
+        for (char c : std::string("\\\\192.168.1.50\\Files")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down); // User
+        for (char c : std::string("user")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down); // Pass
+        for (char c : std::string("pass")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down); // Domain
+        app.dispatchCommand(UiCommand::Down); // Save Login
+        app.dispatchCommand(UiCommand::Down); // Encoding
+        app.dispatchCommand(UiCommand::Down); // Add & Open
+        app.dispatchCommand(UiCommand::Confirm);
+
+        FB_REQUIRE(app.activeModal() == ActiveModal::None, "Add Source modal closed");
+        FB_REQUIRE(
+            app.browserController()->currentDirectory().toString(false) == "smb://192.168.1.50/Files",
+            "Opened registered SMB share"
+        );
+
+        // Verify CP1251 Cyrillic filename decoded cleanly & opens in Unicode Text Preview!
+        int noteIdx = -1;
+        for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+            if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "Заметки.txt") {
+                noteIdx = i;
+                break;
+            }
+        }
+        FB_REQUIRE(noteIdx >= 0, "CP1251 Cyrillic 'Заметки.txt' visible in KitFS browser");
+
+        // TV D-pad Right enters Actions Rail!
+        app.browserController()->focusFileRow(noteIdx);
+        app.dispatchCommand(UiCommand::Right);
+        FB_REQUIRE(
+            app.browserController()->focusPane() == kitfs::ui::FocusPane::ActionsRail,
+            "TV D-pad Right entered KitFS Actions Rail"
+        );
+        app.dispatchCommand(UiCommand::Left);
+        FB_REQUIRE(
+            app.browserController()->focusPane() == kitfs::ui::FocusPane::FileList,
+            "TV D-pad Left returned to File List"
+        );
+
+        // Confirm on Заметки.txt opens built-in Unicode text preview!
+        app.dispatchCommand(UiCommand::Confirm);
+        FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Opened File Preview modal");
+        FB_REQUIRE(
+            app.activePreview().has_value() && app.activePreview()->isTextPreview &&
+                !app.activePreview()->textLines.empty() &&
+                app.activePreview()->textLines[0] == "Привет из FileBlast!",
+            "CP1251 text preview decoded cleanly"
+        );
+        app.renderSingleFrame();
+        app.dispatchCommand(UiCommand::Back);
+        FB_REQUIRE(app.activeModal() == ActiveModal::None, "Closed preview modal");
+
+        // Open Settings modal with M / Settings command and toggle Hidden Files!
+        app.dispatchCommand(UiCommand::Settings);
+        FB_REQUIRE(app.activeModal() == ActiveModal::Settings, "Opened Settings modal");
+        app.renderSingleFrame();
+        app.dispatchCommand(UiCommand::Down); // Encoding
+        app.dispatchCommand(UiCommand::Down); // Hidden Files
+        app.dispatchCommand(UiCommand::Confirm);
+        FB_REQUIRE(app.showHiddenFiles(), "Toggled hidden files ON");
+        app.dispatchCommand(UiCommand::Back);
+
+        app.shutdown();
+    }
+
+    // Restart and verify persisted CP1251 encoding, hidden files, and SMB mount!
+    {
+        LaunchOptions opts;
+        opts.dataDirOverride = dataDir;
+        opts.layoutOverride = LayoutPreference::Tv;
+        opts.hidden = true;
+
+        FileBlastApp restarted;
+        std::string err;
+        FB_REQUIRE(restarted.initialize(opts, &err), "Restart FileBlast: " + err);
+        FB_REQUIRE(restarted.filenameEncoding() == kitfs::TextEncoding::Cp1251, "CP1251 persisted");
+        FB_REQUIRE(restarted.showHiddenFiles(), "Hidden files preference persisted");
+        FB_REQUIRE(restarted.config().customMounts().size() == 1, "SMB mount persisted");
+        restarted.shutdown();
+    }
+
+    std::filesystem::remove_all(dataDir);
+}
+
+void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
+    const auto root = std::filesystem::temp_directory_path() / "fileblast_phone_integration_test";
+    std::filesystem::remove_all(root);
+    const auto dataDir = root / "data";
+    const auto filesDir = root / "files";
+    const auto destDir = filesDir / "copied";
+    std::filesystem::create_directories(destDir);
+
+    {
+        kitfs::FileSystem seedFs;
+        FB_REQUIRE(seedFs.localResource(filesDir / "readme.txt").writeText("Hello from Phone!").ok(), "Write readme.txt");
+        FB_REQUIRE(seedFs.localResource(filesDir / ".secret").writeText("hidden").ok(), "Write .secret");
+        for (int i = 0; i < 16; ++i) {
+            FB_REQUIRE(
+                seedFs.localResource(filesDir / ("item_" + std::to_string(i + 10) + ".txt")).writeText("X").ok(),
+                "Write scroll item"
+            );
+        }
+    }
+
+    LaunchOptions opts;
+    opts.dataDirOverride = dataDir;
+    opts.layoutOverride = LayoutPreference::Phone;
+    opts.initialPathOrUri = filesDir.string();
+    opts.hidden = true;
+
+    FileBlastApp app;
+    std::string err;
+    FB_REQUIRE(app.initialize(opts, &err), "Init FileBlast Phone mode: " + err);
+    FB_REQUIRE(app.isPhoneLayout(), "Phone mode uses KitFS Phone layout");
+    app.renderSingleFrame();
+
+    // Hidden file ".secret" must be hidden by default
+    for (const auto& r : app.browserController()->rows()) {
+        FB_REQUIRE(r.label != ".secret", "Hidden files hidden by default in FileBlast");
+    }
+
+    // Phone layout (480x860): pad=12, headerH=84 -> listInnerY=132, rowH=56
+    auto rowCenterY = [](int visibleSlot) -> float {
+        return 132.0f + (static_cast<float>(visibleSlot) + 0.5f) * 56.0f;
+    };
+
+    // Rows in filesDir: [0]="..", [1]="copied", [2]="item_10.txt", ...
+    int readmeSlot = -1;
+    for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+        if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "readme.txt") {
+            readmeSlot = i;
+            break;
+        }
+    }
+    FB_REQUIRE(app.browserController()->rows()[1].label == "copied", "Folder 'copied' at slot 1");
+
+    // 1. Tap folder "copied" -> navigates inside, then tap "< BACK" header button -> goes back up!
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(1));
+    app.tickFrame(0.05f);
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, rowCenterY(1));
+    FB_REQUIRE(app.browserController()->currentDirectory().filename() == "copied", "Tap opened 'copied' folder");
+    app.renderSingleFrame();
+
+    app.dispatchTouch(TouchEventPhase::Down, 50.0f, 25.0f);
+    app.dispatchTouch(TouchEventPhase::Up, 50.0f, 25.0f);
+    FB_REQUIRE(app.browserController()->currentDirectory().filename() == "files", "Tap '< BACK' returned to files");
+    app.renderSingleFrame();
+
+    // 2. Tap item_10.txt (slot 2) -> opens File Preview modal -> tap CLOSE!
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(2));
+    app.tickFrame(0.04f);
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, rowCenterY(2));
+    FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Tap file opened preview modal on phone");
+    app.renderSingleFrame();
+    app.dispatchCommand(UiCommand::Back);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Dismissed preview modal");
+
+    // 3. Vertical drag scrolls list smoothly without opening Actions menu or file!
+    FB_REQUIRE(app.browserController()->scrollOffset() == 0, "Starts at scroll 0");
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, 520.0f);
+    app.dispatchTouch(TouchEventPhase::Move, 200.0f, 440.0f);
+    app.dispatchTouch(TouchEventPhase::Move, 200.0f, 360.0f);
+    app.tickFrame(0.60f); // Hold after drag must NOT open ContextMenu
+    FB_REQUIRE(app.browserController()->focusPane() == kitfs::ui::FocusPane::FileList, "Drag cancelled long-press");
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, 360.0f);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Drag release did not trigger tap");
+    FB_REQUIRE(app.browserController()->scrollOffset() >= 2, "Vertical finger drag scrolled list");
+
+    // Reset scroll back to top
+    app.browserController()->scrollByRows(-app.browserController()->scrollOffset());
+    app.renderSingleFrame();
+
+    // 4. Hold finger (~0.50s) over item_10.txt (slot 2) -> opens Context Actions sheet -> Copy -> Paste in 'copied'!
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(2));
+    app.tickFrame(0.50f);
+    FB_REQUIRE(
+        app.browserController()->focusPane() == kitfs::ui::FocusPane::ContextMenu,
+        "Holding finger opened KitFS Context Actions bottom sheet"
+    );
+    app.renderSingleFrame();
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, rowCenterY(2));
+    FB_REQUIRE(
+        app.browserController()->focusPane() == kitfs::ui::FocusPane::ContextMenu &&
+            app.activeModal() == ActiveModal::None,
+        "Lifting finger after long-press kept menu open without opening file"
+    );
+
+    // Activate Copy from the Context Actions sheet
+    int copyIdx = -1;
+    const auto& items = app.browserController()->contextMenu()->items;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        if (items[static_cast<std::size_t>(i)].action == kitfs::ui::ActionKind::Copy) {
+            copyIdx = i;
+            break;
+        }
+    }
+    FB_REQUIRE(copyIdx >= 0, "Copy action listed in Phone Context Actions sheet");
+    app.browserController()->activateContextMenuItem(copyIdx);
+    FB_REQUIRE(app.browserController()->clipboard().items.size() == 1, "Copied item to clipboard");
+
+    // Tap into "copied" folder (slot 1) -> tap bottom "PASTE HERE (1)" bar!
+    app.renderSingleFrame();
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(1));
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, rowCenterY(1));
+    FB_REQUIRE(app.browserController()->currentDirectory().filename() == "copied", "Entered 'copied'");
+    app.renderSingleFrame();
+
+    // Bottom bar on 480x860 sits at y=758..816; left half = PASTE HERE (1)
+    app.dispatchTouch(TouchEventPhase::Down, 120.0f, 787.0f);
+    app.dispatchTouch(TouchEventPhase::Up, 120.0f, 787.0f);
+    FB_REQUIRE(std::filesystem::exists(destDir / "item_10.txt"), "Pasted file into 'copied' via Phone Paste bar");
+
+    // 5. Tap top-right "SET" header button -> opens Settings modal!
+    app.dispatchTouch(TouchEventPhase::Down, 435.0f, 25.0f);
+    app.dispatchTouch(TouchEventPhase::Up, 435.0f, 25.0f);
+    FB_REQUIRE(app.activeModal() == ActiveModal::Settings, "Tap 'SET' opened FileBlast Settings on Phone");
+    app.renderSingleFrame();
+
+    (void)readmeSlot;
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void runAll() {
+    testTvLayoutSmbRegisterCp1251PreviewAndSettings();
+    testPhoneLayoutTapNavigateDragScrollAndLongPressActions();
+}
+
+} // namespace
+
+int main() {
+    return fileblast::test::runTestSuite("AppIntegrationTests", &runAll);
+}

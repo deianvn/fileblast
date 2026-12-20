@@ -1,0 +1,74 @@
+# FileBlast
+
+A fast, clean, cross-device **Files app for Phones and TVs**, powered by **KitFS**, **`kit2d` v0.7**, and **SDL3**.
+
+FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, landscape displays) and **KitFS Phone layout** on phones (Android, iOS, portrait/touch displays)—giving you one unified file manager for **Local storage**, **SMB/SMBS**, **WebDAV/WebDAVS**, and **FTP/FTPS**.
+
+## Features
+
+- **Adaptive TV & Phone Experience**:
+  - **TV Layout (`kitfs::ui::LayoutMode::Tv`)**: 10-foot landscape UI (`1280×720`) with D-Pad / TV remote / gamepad navigation and a persistent right-hand **Actions Rail** (`Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`).
+  - **Phone Layout (`kitfs::ui::LayoutMode::Phone`)**: Portrait-friendly full-width list with tap navigation, smooth vertical finger drag-scrolling, top-left **`< BACK`** button, **hold finger (`~0.45s`)** on any file/folder to open the bottom **Context Actions Sheet** (with visual progress bar & haptic buzz), and a floating bottom bar for **Multi-Select** and **Paste Here**.
+  - Auto-detects Apple TV / Android TV vs iOS / Android phones, and adapts live on desktop when resizing the window or using `--phone` / `--tv`.
+- **Network & Local File Management**:
+  - **LAN Server Auto-Discovery**: Finds local **SMB**, **WebDAV/WebDAVS**, and **FTP/FTPS** servers automatically via Bonjour/mDNS and fast subnet probing.
+  - **Encrypted Saved Credentials**: Save server logins once (`0600` vault) for seamless auto-reconnect.
+  - **Folder Favourites**: Pin folders to appear right at the top of Page 1.
+  - **Full File Operations**: Copy, Cut, Paste (cross-protocol transfers, Merge / Overwrite conflict resolution), Multi-Select, Copy Path to OS clipboard, and non-blocking async progress indicators with Cancel.
+- **Built-in File Preview & Details**:
+  - Opening text, code, config, markdown, or subtitle files opens a scrollable **Unicode Text Preview** (supports UTF-8 and legacy codepages like `cp1251` / `cp1253`).
+  - Opening any other file displays a **File Details** card with size, protocol, path, Copy Path, and **Open With System App**.
+- **Cyrillic, Greek & Legacy Server Encodings**:
+  - Full UTF-8 Cyrillic/Greek/Latin-Extended UI rendering plus configurable default and per-mount fallback filename encoding (`auto`, `cp1251`, `cp1253`, `koi8-r`, `iso-8859-7`, `cp1250`–`cp1257`).
+
+## Controls
+
+### TV Mode (Remote / Gamepad / Keyboard)
+| Input | Action |
+|---|---|
+| `Up` / `Down` | Move through files & folders |
+| `Right` | Enter Actions Rail (`Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
+| `Left` | Return from Actions Rail to File List |
+| `Enter` / `Space` / Gamepad `A` | Open folder/file (or toggle item in Select mode) |
+| `Escape` / `Backspace` / Gamepad `B` | Go up / close modal / exit Select mode |
+| `E` | Cycle default filename encoding (`Auto`, `CP1251`, `CP1253`, ...) |
+| `H` | Toggle hidden files (`.*`) |
+| `M` / `Tab` / Gamepad `Start` | Open FileBlast Settings (Layout, Encoding, Hidden Files) |
+| `F` | Toggle Fullscreen |
+
+### Phone Mode (Touchscreen)
+| Gesture | Action |
+|---|---|
+| **Tap** | Open folder, preview file, or toggle selection in Select mode |
+| **Drag vertically** | Scroll file list or text preview smoothly |
+| **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
+| **Tap `< BACK`** | Go up one folder |
+| **Tap `SET` / `ENC` pill** | Open Settings or cycle filename encoding |
+
+## Build & Test
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+### Launch Examples
+
+```sh
+# Auto-detect (TV on wide/TV platforms, Phone on mobile/portrait)
+./build/fileblast
+
+# Preview Phone mode on desktop (480x860 portrait, tap & mouse-hold for Actions)
+./build/fileblast --phone
+
+# Force TV mode (1280x720 landscape, D-pad & Actions Rail)
+./build/fileblast --tv
+
+# Pre-mount shares and set default Cyrillic filename encoding
+./build/fileblast --mount "NAS=smb://192.168.1.50/Files" --fs-encoding cp1251
+```
+
+## License
+
+FileBlast is licensed under the [MIT License](LICENSE).
