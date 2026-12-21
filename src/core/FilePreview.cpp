@@ -97,11 +97,22 @@ bool isTextPreviewExtension(std::string_view filename) noexcept {
     return false;
 }
 
+bool isVideoFilename(std::string_view filename) noexcept {
+    static constexpr std::array<std::string_view, 13> kVideoExts {
+        ".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v", ".ts",
+        ".m2ts", ".wmv", ".flv", ".3gp", ".mpg", ".mpeg"
+    };
+    const std::string ext = lowerExtension(filename);
+    for (const auto candidate : kVideoExts) {
+        if (ext == candidate) return true;
+    }
+    return false;
+}
+
 std::string classifyFileCategory(std::string_view filename) noexcept {
     const std::string ext = lowerExtension(filename);
     if (isTextPreviewExtension(filename)) return "Text Document";
-    if (ext == ".mkv" || ext == ".mp4" || ext == ".avi" || ext == ".mov" ||
-        ext == ".webm" || ext == ".m4v" || ext == ".ts") return "Video";
+    if (isVideoFilename(filename)) return "Video";
     if (ext == ".mp3" || ext == ".flac" || ext == ".wav" || ext == ".ogg" ||
         ext == ".aac" || ext == ".m4a") return "Audio";
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
@@ -131,7 +142,8 @@ std::string formatHumanFileSize(std::uint64_t bytes) {
 FilePreviewData loadFilePreview(
     const kitfs::Resource& resource,
     kitfs::TextEncoding fallbackEncoding,
-    std::size_t maxPreviewBytes
+    std::size_t maxPreviewBytes,
+    const kitfs::Entry* cachedEntry
 ) {
     FilePreviewData out;
     if (!resource.valid()) {
@@ -150,7 +162,11 @@ FilePreviewData loadFilePreview(
     out.protocol = resource.uri().protocol();
     out.category = classifyFileCategory(out.displayName);
 
-    if (auto st = resource.stat(); st.ok()) {
+    if (cachedEntry != nullptr) {
+        out.sizeBytes = cachedEntry->size;
+        out.formattedSize = formatHumanFileSize(cachedEntry->size);
+        out.modifiedText = formatUnixTime(cachedEntry->modifiedTimeUnix.value_or(0));
+    } else if (auto st = resource.stat(); st.ok()) {
         out.sizeBytes = st->size;
         out.formattedSize = formatHumanFileSize(st->size);
         out.modifiedText = formatUnixTime(st->modifiedTimeUnix.value_or(0));

@@ -4,6 +4,7 @@
 #include <kit2d/core.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -54,6 +55,10 @@ struct TouchEvent {
 
 struct FrameEvents {
     bool quitRequested { false };
+    bool enteredBackground { false };
+    bool enteredForeground { false };
+    bool renderReset { false };
+    int verticalNavigation { 0 };
     std::vector<UiCommand> commands;
     std::vector<char> typedChars;
     bool backspacePressed { false };
@@ -67,6 +72,20 @@ struct PlatformConfig {
     int height { 720 };
     bool fullscreen { false };
     bool hidden { false };
+};
+
+// Direct handoff payload sent exclusively to MovieBlast when opening a video file.
+// Credentials are never exposed to third-party "Open With" apps or desktop process argv.
+struct MovieBlastLaunchRequest {
+    std::string mediaUri;
+    std::string fallbackStreamUrl;
+    std::string displayTitle;
+    std::string filenameEncoding;
+    std::string credUsername;
+    std::string credPassword;
+    std::string credDomain;
+    bool hasCredentials { false };
+    bool saveCredentials { false };
 };
 
 DeviceFormFactor detectPlatformFormFactor() noexcept;
@@ -88,6 +107,21 @@ public:
     FrameEvents pollEvents(bool textEntryActive = false, bool simulateTouchWithMouse = false);
 
     void toggleFullscreen();
+    bool openLocalFileExternally(
+        const std::filesystem::path& localPath,
+        const std::string& mimeType,
+        const std::string& title,
+        bool forceChooser = false
+    ) const;
+    bool openStreamUrlExternally(
+        const std::string& url,
+        const std::string& mimeType,
+        const std::string& title,
+        bool forceChooser = false
+    ) const;
+    bool launchMovieBlast(const MovieBlastLaunchRequest& request) const;
+    bool canRunFile(const std::filesystem::path& path) const;
+    bool runFile(const std::filesystem::path& path, const std::string& title) const;
     kit2d::Point windowSize() const;
     kit2d::Point outputSize() const;
     kit2d::Graphics& graphics() noexcept { return graphics_; }

@@ -2,10 +2,16 @@
 
 #include "core/FileBlastConfig.hpp"
 #include "core/FilePreview.hpp"
+#include "core/LocalHttpStreamServer.hpp"
 
 #include <kitfs/kitfs.hpp>
 
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace {
@@ -147,9 +153,88 @@ void testFilePreviewTextCp1251AndBinaryMetadata() {
     std::filesystem::remove_all(root);
 }
 
+void testLocalHttpStreamServerRangeRequests() {
+    const auto root = std::filesystem::temp_directory_path() / "fileblast_http_stream_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+
+    kitfs::FileSystem fs;
+    std::string payload;
+    for (int i = 0; i < 100; ++i) {
+        payload.push_back(static_cast<char>('0' + (i % 10)));
+    }
+    auto vidRes = fs.localResource(root / "Sample Movie.mkv");
+    FB_REQUIRE(vidRes.writeText(payload).ok(), "Write test video file");
+
+    FB_REQUIRE(mimeTypeForFilename("Sample Movie.mkv") == "video/x-matroska", "MKV MIME type");
+    FB_REQUIRE(mimeTypeForFilename("clip.MP4") == "video/mp4", "MP4 MIME type");
+
+    LocalHttpStreamServer server;
+    const std::string url = server.serveResource(vidRes, payload.size());
+    FB_REQUIRE(!url.empty() && server.isRunning() && server.port() > 0, "LocalHttpStreamServer started");
+
+    // Extract "/<token>/<name>" path from URL
+    const auto pathStart = url.find('/', std::string("http://").size());
+    FB_REQUIRE(pathStart != std::string::npos, "Stream URL contains path");
+    const std::string path = url.substr(pathStart);
+
+    auto httpReq = [&](const std::string& rawReq) -> std::string {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        FB_REQUIRE(fd >= 0, "Create test client socket");
+        sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(server.port());
+        FB_REQUIRE(::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0, "Connect to stream server");
+        FB_REQUIRE(::send(fd, rawReq.data(), rawReq.size(), 0) == static_cast<ssize_t>(rawReq.size()), "Send HTTP request");
+        std::string resp;
+        char buf[1024];
+        while (true) {
+            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            resp.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return resp;
+    };
+
+    // 1. HEAD request returns 200 OK + MKV Content-Type + Accept-Ranges
+    const std::string headResp = httpReq("HEAD " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    FB_REQUIRE(headResp.find("HTTP/1.1 200 OK") == 0, "HEAD returns 200 OK");
+    FB_REQUIRE(headResp.find("Content-Type: video/x-matroska") != std::string::npos, "HEAD returns MKV MIME");
+    FB_REQUIRE(headResp.find("Content-Length: 100") != std::string::npos, "HEAD returns exact length");
+    FB_REQUIRE(headResp.find("Accept-Ranges: bytes") != std::string::npos, "HEAD advertises byte ranges");
+
+    // 2. Partial byte range GET (bytes=10-25 -> 16 bytes)
+    const std::string rangeResp = httpReq(
+        "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=10-25\r\n\r\n"
+    );
+    FB_REQUIRE(rangeResp.find("HTTP/1.1 206 Partial Content") == 0, "Range returns 206");
+    FB_REQUIRE(rangeResp.find("Content-Range: bytes 10-25/100") != std::string::npos, "Exact Content-Range");
+    const auto sep = rangeResp.find("\r\n\r\n");
+    FB_REQUIRE(sep != std::string::npos, "HTTP header/body separator found");
+    FB_REQUIRE(rangeResp.substr(sep + 4) == payload.substr(10, 16), "Exact 16-byte range payload");
+
+    // 3. Suffix range GET (bytes=-10 -> last 10 bytes, used by MP4/MKV players for trailing index)
+    const std::string suffixResp = httpReq(
+        "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=-10\r\n\r\n"
+    );
+    FB_REQUIRE(suffixResp.find("HTTP/1.1 206 Partial Content") == 0, "Suffix range returns 206");
+    const auto sep2 = suffixResp.find("\r\n\r\n");
+    FB_REQUIRE(sep2 != std::string::npos && suffixResp.substr(sep2 + 4) == payload.substr(90, 10), "Exact trailing 10 bytes");
+
+    // 4. Invalid token -> 404
+    const std::string badResp = httpReq("GET /invalidtoken/movie.mkv HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    FB_REQUIRE(badResp.find("HTTP/1.1 404") == 0, "Unknown stream token rejected with 404");
+
+    server.stop();
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
     testConfigPersistenceRoundTrip();
     testFilePreviewTextCp1251AndBinaryMetadata();
+    testLocalHttpStreamServerRangeRequests();
 }
 
 } // namespace

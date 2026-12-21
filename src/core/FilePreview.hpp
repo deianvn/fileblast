@@ -30,15 +30,18 @@ struct FilePreviewData {
 };
 
 bool isTextPreviewExtension(std::string_view filename) noexcept;
+bool isVideoFilename(std::string_view filename) noexcept;
 std::string classifyFileCategory(std::string_view filename) noexcept;
 std::string formatHumanFileSize(std::uint64_t bytes);
 
 // Protocol-agnostic file inspector & text preview loader using KitFS::Resource.
 // Reads up to maxPreviewBytes for text files, decoding UTF-8 or fallbackEncoding cleanly.
+// Pass cachedEntry (when already available from a directory listing) to avoid redundant remote stat().
 FilePreviewData loadFilePreview(
     const kitfs::Resource& resource,
     kitfs::TextEncoding fallbackEncoding = kitfs::TextEncoding::Auto,
-    std::size_t maxPreviewBytes = 128u * 1024u
+    std::size_t maxPreviewBytes = 128u * 1024u,
+    const kitfs::Entry* cachedEntry = nullptr
 );
 
 } // namespace fileblast::core

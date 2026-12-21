@@ -2,6 +2,7 @@
 
 #include "core/FileBlastConfig.hpp"
 #include "core/FilePreview.hpp"
+#include "core/LocalHttpStreamServer.hpp"
 #include "platform/SdlPlatform.hpp"
 
 #include <kit2d/scene/Viewport.hpp>
@@ -11,6 +12,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -67,8 +70,28 @@ public:
     void setFilenameEncoding(kitfs::TextEncoding encoding);
     void setShowHiddenFiles(bool show);
     void openFilePreview(const kitfs::Resource& resource);
+    bool openVideoInMovieBlast(const kitfs::Resource& resource);
+    bool openResourceExternally(
+        const kitfs::Resource& resource,
+        bool forceChooser,
+        std::optional<std::uint64_t> knownSize = std::nullopt
+    );
+    void openResourceWithChooser(
+        const kitfs::Resource& resource,
+        std::optional<std::uint64_t> knownSize = std::nullopt
+    );
     void openSettingsModal();
     void openAddSourceModal();
+
+    // Test hooks for verifying MovieBlast handoff, direct open, and Open With without spawning external GUI apps.
+    using MovieBlastLauncherFn = std::function<bool(const platform::MovieBlastLaunchRequest&)>;
+    using ExternalLocalOpenerFn = std::function<bool(const std::filesystem::path&, const std::string&, const std::string&, bool)>;
+    using ExternalStreamOpenerFn = std::function<bool(const std::string&, const std::string&, const std::string&, bool)>;
+    void setMovieBlastLauncherForTest(MovieBlastLauncherFn fn) { movieBlastLauncherOverride_ = std::move(fn); }
+    void setExternalOpenersForTest(ExternalLocalOpenerFn localFn, ExternalStreamOpenerFn streamFn) {
+        externalLocalOpenerOverride_ = std::move(localFn);
+        externalStreamOpenerOverride_ = std::move(streamFn);
+    }
 
     void dispatchCommand(platform::UiCommand cmd);
     void dispatchTouch(platform::TouchEventPhase phase, float x, float y);
@@ -124,6 +147,8 @@ private:
     bool isTextEntryActive() const noexcept;
     void cycleFilenameEncoding(int delta);
     void cycleLayoutPreference(int delta);
+    void handleFileOpened(kitfs::Resource resource);
+    std::optional<std::uint64_t> findCachedFileSize(const kitfs::Resource& resource) const;
     void openPreviewExternally();
 
     std::vector<AddSourceModalState::Field> visibleAddSourceFields() const;
@@ -156,6 +181,9 @@ private:
     kitfs::FileSystem fileSystem_;
     std::unique_ptr<core::FileBlastConfig> config_;
     std::unique_ptr<kitfs::ui::BrowserView> browserView_;
+    std::vector<kitfs::MaterializedFile> runFiles_;
+    std::future<kitfs::Result<kitfs::MaterializedFile>> pendingRunFile_;
+    std::string pendingRunTitle_;
 
     core::LayoutPreference layoutPref_ { core::LayoutPreference::Auto };
     kitfs::TextEncoding selectedFsEncoding_ { kitfs::TextEncoding::Auto };
@@ -165,13 +193,18 @@ private:
     AddSourceModalState addSourceModal_ {};
     std::optional<core::FilePreviewData> previewData_;
     std::optional<kitfs::Resource> previewResource_;
-    std::optional<kitfs::MaterializedFile> openedExternalTemp_;
+    core::LocalHttpStreamServer streamServer_;
     PreviewModalState previewState_ {};
     int settingsIndex_ { 0 }; // 0=Layout Mode, 1=Filename Encoding, 2=Show Hidden Files, 3=Close
 
     std::string statusBanner_;
     float statusBannerTimer_ { 0.0f };
+    bool isBackgrounded_ { false };
     bool running_ { false };
+
+    MovieBlastLauncherFn movieBlastLauncherOverride_;
+    ExternalLocalOpenerFn externalLocalOpenerOverride_;
+    ExternalStreamOpenerFn externalStreamOpenerOverride_;
 };
 
 } // namespace fileblast::ui

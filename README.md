@@ -1,5 +1,16 @@
 # FileBlast
 
+The browser uses KitFS action groups for clipboard operations, selection,
+favourites, Open With, archive creation/extraction, and Run/Install. Run/Install
+appears only for supported files: APKs on Android, executable files on Unix-like
+desktops, and executable/installer formats on Windows. Android uses the system
+installer and its normal source-permission flow. Remote APKs are materialized
+locally for installation. ZIP creation streams data, supports cancellation, and
+chooses a numbered output name instead of overwriting an archive.
+
+The updated Kit2D font module provides smooth cached browser text when available.
+Holding the D-pad or Up/Down key continuously moves selection; release stops it.
+
 A fast, clean, cross-device **Files app for Phones and TVs**, powered by **KitFS**, **`kit2d` v0.7**, and **SDL3**.
 
 FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, landscape displays) and **KitFS Phone layout** on phones (Android, iOS, portrait/touch displays)—giving you one unified file manager for **Local storage**, **SMB/SMBS**, **WebDAV/WebDAVS**, and **FTP/FTPS**.
@@ -7,8 +18,8 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 ## Features
 
 - **Adaptive TV & Phone Experience**:
-  - **TV Layout (`kitfs::ui::LayoutMode::Tv`)**: 10-foot landscape UI (`1280×720`) with D-Pad / TV remote / gamepad navigation and a persistent right-hand **Actions Rail** (`Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`).
-  - **Phone Layout (`kitfs::ui::LayoutMode::Phone`)**: Portrait-friendly full-width list with tap navigation, smooth vertical finger drag-scrolling, top-left **`< BACK`** button, **hold finger (`~0.45s`)** on any file/folder to open the bottom **Context Actions Sheet** (with visual progress bar & haptic buzz), and a floating bottom bar for **Multi-Select** and **Paste Here**.
+  - **TV Layout (`kitfs::ui::LayoutMode::Tv`)**: 10-foot landscape UI (`1280×720`) with D-Pad / TV remote / gamepad navigation and a persistent right-hand **Actions Rail** (`Open With`, `Extract`, `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`).
+  - **Phone Layout (`kitfs::ui::LayoutMode::Phone`)**: Portrait-friendly full-width list with tap navigation, smooth vertical finger drag-scrolling, top-left **`< BACK`** button, **hold finger (`~0.45s`)** on any file/folder to open the bottom **Context Actions Sheet** (with `Open With...`, `Extract`, Copy/Cut/Paste, visual progress bar & haptic buzz), and a floating bottom bar for **Multi-Select** and **Paste Here**.
   - Auto-detects Apple TV / Android TV vs iOS / Android phones, and adapts live on desktop when resizing the window or using `--phone` / `--tv`.
 - **Network & Local File Management**:
   - **LAN Server Auto-Discovery**: Finds local **SMB**, **WebDAV/WebDAVS**, and **FTP/FTPS** servers automatically via Bonjour/mDNS and fast subnet probing.
@@ -16,6 +27,10 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
   - **Folder Favourites**: Pin folders to appear right at the top of Page 1.
   - **Full File Operations**: Copy, Cut, Paste (cross-protocol transfers, Merge / Overwrite conflict resolution), Multi-Select, Copy Path to OS clipboard, and non-blocking async progress indicators with Cancel.
   - **ZIP & RAR Support**: Built-in `.zip` and `.rar` archive inspection and extraction—both via the **Actions** menu (`Extract` and `Extract (Auto Subfolder)`) on TV & Phone and directly from the built-in **Archive Preview** modal (`EXTRACT`, `EXTRACT AUTO`).
+- **MovieBlast Video Integration & `Open With`**:
+  - **Default Video Viewer**: Tapping/opening video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.webm`, `.m4v`, `.ts`, `.m2ts`, `.wmv`, `.flv`, `.3gp`, `.mpg`, `.mpeg`) automatically launches **MovieBlast**—no manual setup in MovieBlast required.
+  - **Automatic Remote Credential Transfer**: When opening a video on an SMB/WebDAV/FTP share, FileBlast securely transfers the share's credentials and filename encoding directly to MovieBlast (via an explicit Android Intent to `com.movieblast.app` or a `0600` one-shot handoff file deleted immediately on read on desktop) plus a localhost HTTP Range fallback stream if MovieBlast lacks native support for a protocol.
+  - **`Open With` Action**: Available in the **Actions Rail** (TV) and **Long-Press Context Actions Sheet** (Phone) on any file to choose another installed app—streaming remote files over localhost HTTP without ever sharing credentials with third-party apps.
 - **Built-in File Preview & Details**:
   - Opening text, code, config, markdown, or subtitle files opens a scrollable **Unicode Text Preview** (supports UTF-8 and legacy codepages like `cp1251` / `cp1253`).
   - Opening `.zip` or `.rar` archives opens an **Archive Contents Preview** showing the entry list, smart subfolder hint, and one-click **`EXTRACT`** / **`EXTRACT AUTO`** actions.
@@ -29,7 +44,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 | Input | Action |
 |---|---|
 | `Up` / `Down` | Move through files & folders |
-| `Right` | Enter Actions Rail (`Extract` / `Extract (Auto)` on `.zip`/`.rar`, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
+| `Right` | Enter Actions Rail (`Open With`, `Extract` / `Extract (Auto)` on `.zip`/`.rar`, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
 | `Left` | Return from Actions Rail to File List |
 | `Enter` / `Space` / Gamepad `A` | Open folder/file (or toggle item in Select mode) |
 | `Escape` / `Backspace` / Gamepad `B` | Go up / close modal / exit Select mode |
@@ -43,7 +58,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 |---|---|
 | **Tap** | Open folder, preview file, or toggle selection in Select mode |
 | **Drag vertically** | Scroll file list or text preview smoothly |
-| **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (`Extract Here` / `Extract (Auto Subfolder)` for `.zip`/`.rar`, plus Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
+| **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (`Open With...`, `Extract Here` / `Extract (Auto Subfolder)` for `.zip`/`.rar`, plus Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
 | **Tap `< BACK`** | Go up one folder |
 | **Tap `SET` / `ENC` pill** | Open Settings or cycle filename encoding |
 

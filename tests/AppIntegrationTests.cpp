@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <map>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -214,8 +215,33 @@ void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
             "TV D-pad Left returned to File List"
         );
 
-        // Confirm on Заметки.txt opens built-in Unicode text preview!
+        // Confirm on Заметки.txt opens the file DIRECTLY (no popup dialog) via the system opener...
+        std::vector<std::string> directOpens;
+        app.setExternalOpenersForTest(
+            [&](const std::filesystem::path& p, const std::string&, const std::string&, bool forceChooser) {
+                directOpens.push_back(p.string() + (forceChooser ? "|chooser" : "|direct"));
+                return true;
+            },
+            [&](const std::string& url, const std::string&, const std::string&, bool forceChooser) {
+                directOpens.push_back(url + (forceChooser ? "|chooser" : "|direct"));
+                return true;
+            }
+        );
         app.dispatchCommand(UiCommand::Confirm);
+        FB_REQUIRE(app.activeModal() == ActiveModal::None, "Tap/Confirm on a file shows no dialog");
+        FB_REQUIRE(
+            directOpens.size() == 1 && directOpens[0].rfind("http://127.0.0.1:", 0) == 0 &&
+                directOpens[0].find("|direct") != std::string::npos,
+            "Remote text file opened directly via localhost stream (no chooser, no credentials)"
+        );
+
+        // ...while the built-in Unicode text preview stays available programmatically.
+        {
+            const std::string noteUri = app.browserController()->rows()[static_cast<std::size_t>(noteIdx)].uri;
+            auto noteRes = app.fileSystem().resolve(noteUri);
+            FB_REQUIRE(noteRes.ok(), "Resolve note resource");
+            app.openFilePreview(*noteRes);
+        }
         FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Opened File Preview modal");
         FB_REQUIRE(
             app.activePreview().has_value() && app.activePreview()->isTextPreview &&
@@ -323,14 +349,24 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     FB_REQUIRE(app.browserController()->currentDirectory().filename() == "files", "Tap '< BACK' returned to files");
     app.renderSingleFrame();
 
-    // 2. Tap item_10.txt (slot 2) -> opens File Preview modal -> tap CLOSE!
+    // 2. Tap item_10.txt (slot 2) -> opens the file DIRECTLY (no dialog)!
+    std::vector<std::string> phoneDirectOpens;
+    app.setExternalOpenersForTest(
+        [&](const std::filesystem::path& p, const std::string&, const std::string&, bool forceChooser) {
+            phoneDirectOpens.push_back(p.filename().string() + (forceChooser ? "|chooser" : "|direct"));
+            return true;
+        },
+        [&](const std::string&, const std::string&, const std::string&, bool) { return true; }
+    );
     app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(2));
     app.tickFrame(0.04f);
     app.dispatchTouch(TouchEventPhase::Up, 200.0f, rowCenterY(2));
-    FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Tap file opened preview modal on phone");
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Tap file shows no dialog on phone");
+    FB_REQUIRE(
+        phoneDirectOpens.size() == 1 && phoneDirectOpens[0] == "item_10.txt|direct",
+        "Tap opened item_10.txt directly"
+    );
     app.renderSingleFrame();
-    app.dispatchCommand(UiCommand::Back);
-    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Dismissed preview modal");
 
     // 3. Vertical drag scrolls list smoothly without opening Actions menu or file!
     FB_REQUIRE(app.browserController()->scrollOffset() == 0, "Starts at scroll 0");
@@ -450,7 +486,17 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     }
     FB_REQUIRE(zipRow >= 0, "photos.zip visible in FileBlast");
     app.browserController()->activateFileRow(zipRow);
-    FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Opening photos.zip opened Archive Preview");
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Tapping photos.zip opens directly (no dialog)");
+    FB_REQUIRE(
+        phoneDirectOpens.size() == 2 && phoneDirectOpens[1] == "photos.zip|direct",
+        "photos.zip handed to system opener on tap"
+    );
+    {
+        auto zipRes = app.fileSystem().resolve((destDir / "photos.zip").string());
+        FB_REQUIRE(zipRes.ok(), "Resolve photos.zip");
+        app.openFilePreview(*zipRes);
+    }
+    FB_REQUIRE(app.activeModal() == ActiveModal::FilePreview, "Archive Preview available programmatically");
     FB_REQUIRE(
         app.activePreview().has_value() && app.activePreview()->isArchivePreview &&
             app.activePreview()->archiveEntryCount == 2,
@@ -472,9 +518,159 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     std::filesystem::remove_all(root);
 }
 
+void testMovieBlastDefaultVideoHandoffAndOpenWithChooser() {
+    const auto root = std::filesystem::temp_directory_path() / "fileblast_movieblast_handoff_test";
+    std::filesystem::remove_all(root);
+    const auto dataDir = root / "data";
+    const auto localDir = root / "local";
+    std::filesystem::create_directories(localDir);
+
+    {
+        kitfs::FileSystem seed;
+        FB_REQUIRE(seed.localResource(localDir / "clip.mp4").writeText("MP4DATA").ok(), "Write clip.mp4");
+        FB_REQUIRE(seed.localResource(localDir / "doc.pdf").writeText("PDFDATA").ok(), "Write doc.pdf");
+    }
+
+    auto mockSmb = std::make_shared<MockSmbFileBackend>();
+
+    LaunchOptions opts;
+    opts.dataDirOverride = dataDir;
+    opts.layoutOverride = LayoutPreference::Tv;
+    opts.hidden = true;
+
+    FileBlastApp app;
+    std::string err;
+    FB_REQUIRE(app.initialize(opts, &err), "Init FileBlast: " + err);
+    app.fileSystem().registerBackend("smb", mockSmb);
+    app.setFilenameEncoding(kitfs::TextEncoding::Cp1251);
+
+    // Seed saved SMB credentials and open smb://192.168.1.50/Files
+    const auto smbUri = kitfs::Uri::parse("smb://192.168.1.50/Files");
+    FB_REQUIRE(smbUri.ok(), "Parse SMB URI");
+    kitfs::Credentials creds;
+    creds.username = "user";
+    creds.password = "pass";
+    creds.domain = "WORKGROUP";
+    creds.anonymous = false;
+    app.fileSystem().credentials().setForUri(*smbUri, creds, /*persist=*/true);
+    FB_REQUIRE(app.browserController()->openPath("smb://192.168.1.50/Files"), "Open SMB share");
+
+    // Capture MovieBlast handoff and Open With chooser invocations
+    std::vector<MovieBlastLaunchRequest> mbLaunches;
+    bool mbInstalled = true;
+    app.setMovieBlastLauncherForTest([&](const MovieBlastLaunchRequest& req) -> bool {
+        mbLaunches.push_back(req);
+        return mbInstalled;
+    });
+
+    std::vector<std::tuple<std::filesystem::path, std::string, std::string>> localChooserCalls;
+    std::vector<std::tuple<std::string, std::string, std::string>> streamChooserCalls;
+    std::vector<bool> streamForceChooser;
+    app.setExternalOpenersForTest(
+        [&](const std::filesystem::path& p, const std::string& mime, const std::string& title, bool) -> bool {
+            localChooserCalls.emplace_back(p, mime, title);
+            return true;
+        },
+        [&](const std::string& url, const std::string& mime, const std::string& title, bool force) -> bool {
+            streamChooserCalls.emplace_back(url, mime, title);
+            streamForceChooser.push_back(force);
+            return true;
+        }
+    );
+
+    int videoIdx = -1;
+    for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+        if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "Video.mkv") {
+            videoIdx = i;
+            break;
+        }
+    }
+    FB_REQUIRE(videoIdx >= 0, "Video.mkv visible on SMB share");
+
+    // 1. Default open on SMB Video.mkv launches MovieBlast with transferred credentials + HTTP fallback!
+    app.browserController()->activateFileRow(videoIdx);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Video opened directly in MovieBlast (no preview modal)");
+    FB_REQUIRE(mbLaunches.size() == 1, "MovieBlast launcher called once");
+    FB_REQUIRE(mbLaunches[0].mediaUri == "smb://192.168.1.50/Files/Video.mkv", "Canonical SMB URI transferred");
+    FB_REQUIRE(mbLaunches[0].hasCredentials, "Remote credentials flag set");
+    FB_REQUIRE(mbLaunches[0].credUsername == "user" && mbLaunches[0].credPassword == "pass", "Credentials transferred");
+    FB_REQUIRE(mbLaunches[0].credDomain == "WORKGROUP", "SMB domain transferred");
+    FB_REQUIRE(mbLaunches[0].saveCredentials, "Save-credentials preference transferred");
+    FB_REQUIRE(mbLaunches[0].filenameEncoding == "cp1251", "Filename encoding transferred");
+    FB_REQUIRE(
+        mbLaunches[0].fallbackStreamUrl.rfind("http://127.0.0.1:", 0) == 0,
+        "Fallback localhost HTTP stream URL provided"
+    );
+
+    // 2. TV Actions Rail "Open With" on SMB Video.mkv opens system stream chooser (NEVER sends credentials!)
+    app.browserController()->focusFileRow(videoIdx);
+    app.dispatchCommand(UiCommand::Right);
+    FB_REQUIRE(
+        app.browserController()->focusPane() == kitfs::ui::FocusPane::ActionsRail &&
+            app.browserController()->focusedAction() == kitfs::ui::ActionKind::OpenWith,
+        "TV Actions Rail focused on Open With for file row"
+    );
+    app.dispatchCommand(UiCommand::Confirm);
+    FB_REQUIRE(streamChooserCalls.size() == 1, "Open With triggered remote stream chooser");
+    FB_REQUIRE(streamForceChooser.back(), "Open With forces the app chooser");
+    FB_REQUIRE(
+        std::get<0>(streamChooserCalls[0]).rfind("http://127.0.0.1:", 0) == 0,
+        "Open With uses localhost HTTP stream URL"
+    );
+    FB_REQUIRE(
+        std::get<0>(streamChooserCalls[0]).find("pass") == std::string::npos,
+        "Open With URL never leaks SMB password"
+    );
+    FB_REQUIRE(std::get<1>(streamChooserCalls[0]) == "video/x-matroska", "MIME type detected for MKV");
+
+    // 3. When MovieBlast is NOT installed, tapping Video.mkv falls back to opening it directly in the default app
+    mbInstalled = false;
+    app.browserController()->activateFileRow(videoIdx);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "No dialog when MovieBlast is missing");
+    FB_REQUIRE(
+        streamChooserCalls.size() == 2 && !streamForceChooser.back(),
+        "Fell back to direct system open (no chooser) when MovieBlast missing"
+    );
+
+    // 4. Phone Long-Press ContextMenu "Open With..." on local file triggers local chooser!
+    mbInstalled = true;
+    app.setLayoutPreference(LayoutPreference::Phone);
+    FB_REQUIRE(app.browserController()->openPath(localDir.string()), "Open local dir");
+    int pdfIdx = -1;
+    int mp4Idx = -1;
+    for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
+        if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "doc.pdf") pdfIdx = i;
+        if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "clip.mp4") mp4Idx = i;
+    }
+    FB_REQUIRE(pdfIdx >= 0 && mp4Idx >= 0, "Local files visible");
+
+    // Tapping local clip.mp4 launches MovieBlast directly with local file path
+    mbLaunches.clear();
+    app.browserController()->activateFileRow(mp4Idx);
+    FB_REQUIRE(mbLaunches.size() == 1 && !mbLaunches[0].hasCredentials, "Local video launches MovieBlast without remote creds");
+    FB_REQUIRE(mbLaunches[0].mediaUri == (localDir / "clip.mp4").string(), "Local video path passed to MovieBlast");
+
+    // Long-press doc.pdf -> "Open With..." -> invokes local external chooser!
+    FB_REQUIRE(app.browserController()->openContextMenuForRow(pdfIdx), "Opened Phone ContextMenu for doc.pdf");
+    FB_REQUIRE(
+        app.browserController()->contextMenu().has_value() &&
+            !app.browserController()->contextMenu()->items.empty() &&
+            app.browserController()->contextMenu()->items[0].action == kitfs::ui::ActionKind::OpenWith,
+        "Open With listed first in Phone ContextMenu"
+    );
+    app.browserController()->activateContextMenuItem(0);
+    FB_REQUIRE(localChooserCalls.size() == 1, "Phone Open With invoked local chooser");
+    FB_REQUIRE(std::get<0>(localChooserCalls[0]) == (localDir / "doc.pdf"), "Correct local file passed");
+    FB_REQUIRE(std::get<1>(localChooserCalls[0]) == "application/pdf", "Correct MIME type passed");
+
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
     testTvLayoutSmbRegisterCp1251PreviewAndSettings();
     testPhoneLayoutTapNavigateDragScrollAndLongPressActions();
+    testMovieBlastDefaultVideoHandoffAndOpenWithChooser();
 }
 
 } // namespace

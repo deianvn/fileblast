@@ -155,6 +155,16 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
     const auto dataDir = options.dataDirOverride.empty()
         ? resolveDefaultDataDir()
         : options.dataDirOverride;
+#if defined(__ANDROID__)
+    {
+        std::error_code ec;
+        const auto tmpDir = dataDir / "tmp";
+        std::filesystem::create_directories(tmpDir, ec);
+        if (!ec) {
+            setenv("TMPDIR", tmpDir.c_str(), 1);
+        }
+    }
+#endif
     config_ = std::make_unique<core::FileBlastConfig>(dataDir);
     config_->load();
 
@@ -179,8 +189,7 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
         ? options.windowHeightOverride
         : (startAsPhone ? kPhoneHeight : kTvHeight);
     pcfg.fullscreen = options.fullscreen ||
-        detectedFormFactor_ == platform::DeviceFormFactor::Tv ||
-        detectedFormFactor_ == platform::DeviceFormFactor::Phone;
+        detectedFormFactor_ == platform::DeviceFormFactor::Tv;
     pcfg.hidden = options.hidden;
     if (!platform_.initialize(pcfg, errorOut)) {
         return false;
@@ -193,6 +202,7 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
         static_cast<float>(logicalH_),
         kit2d::Viewport::Fit
     };
+    uiViewport_.update(logicalW_, logicalH_);
 
     fileSystem_.setFallbackFilenameEncoding(selectedFsEncoding_);
     (void)fileSystem_.credentials().enablePersistence(config_->credentialsVaultPath());
@@ -210,24 +220,47 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
     ctrl.setAutoDiscoveryEnabled(true);
     ctrl.setShowHiddenFiles(showHiddenFiles_);
     ctrl.setAsyncOperationsEnabled(!options.hidden);
-    ctrl.setCallbacks({
-        .onOpenFile = [this](kitfs::Resource resource) {
-            openFilePreview(resource);
-        },
-        .onRequestAddSource = [this]() {
-            openAddSourceModal();
-        },
-        .onDiscoveredServerOpened = [this](const kitfs::DiscoveredServer& srv) {
-            statusBanner_ = "CONNECTED TO " + srv.name;
-            statusBannerTimer_ = 2.5f;
-        },
-        .onRequestClose = [this]() {
-            running_ = false;
-        },
-        .onCopyPathToClipboard = [](const std::string& path) -> bool {
-            return SDL_SetClipboardText(path.c_str());
-        }
-    });
+    ctrl.setActions(kitfs::ui::Actions::ALL);
+    ctrl.setFileFilter(kitfs::ui::Filter::ALL);
+    kitfs::ui::BrowserCallbacks callbacks;
+    callbacks.onOpenFile = [this](kitfs::Resource resource) {
+        handleFileOpened(std::move(resource));
+    };
+    callbacks.onOpenWith = [this](kitfs::Resource resource) {
+        openResourceWithChooser(resource);
+    };
+    callbacks.canRun = [this](const kitfs::Resource& resource) {
+#if defined(__ANDROID__)
+        return kitfs::ui::FileFilter(kitfs::ui::Filter::APK).matches(resource.name());
+#else
+        const auto local = resource.uri().toLocalPath();
+        return local && platform_.canRunFile(*local);
+#endif
+    };
+    callbacks.onRun = [this](kitfs::Resource resource) {
+        if (pendingRunFile_.valid()) return;
+        pendingRunTitle_ = resource.displayName();
+        const auto cache = config_->dataDir() / "run-cache";
+        pendingRunFile_ = std::async(std::launch::async, [resource, cache] {
+            return resource.materializeToLocalFile(cache);
+        });
+        statusBanner_ = "PREPARING INSTALLER / APPLICATION...";
+        statusBannerTimer_ = 0;
+    };
+    callbacks.onRequestAddSource = [this]() {
+        openAddSourceModal();
+    };
+    callbacks.onDiscoveredServerOpened = [this](const kitfs::DiscoveredServer& srv) {
+        statusBanner_ = "CONNECTED TO " + srv.name;
+        statusBannerTimer_ = 2.5f;
+    };
+    callbacks.onRequestClose = [this]() {
+        running_ = false;
+    };
+    callbacks.onCopyPathToClipboard = [](const std::string& path) -> bool {
+        return SDL_SetClipboardText(path.c_str());
+    };
+    ctrl.setCallbacks(std::move(callbacks));
 
     if (!options.initialPathOrUri.empty()) {
         if (!ctrl.openPath(options.initialPathOrUri)) {
@@ -279,13 +312,23 @@ void FileBlastApp::configureDefaultMounts() {
     };
 
 #if defined(__ANDROID__)
-    addLocal("shared_storage", "Phone Storage", "/storage/emulated/0");
-#endif
+    {
+        kitfs::MountConfig m;
+        m.id = "shared_storage";
+        m.label = "Phone Storage";
+        m.rootUri = kitfs::Uri::fromLocalPath("/storage/emulated/0").toString(false);
+        (void)fileSystem_.addMount(std::move(m));
+    }
+    addLocal("android_downloads", "Downloads", "/storage/emulated/0/Download");
+    addLocal("android_documents", "Documents", "/storage/emulated/0/Documents");
+    addLocal("android_dcim", "Camera & Photos (DCIM)", "/storage/emulated/0/DCIM");
+#else
     if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
         addLocal("local_home", "Home Folder", home);
         addLocal("local_downloads", "Downloads", std::filesystem::path(home) / "Downloads");
     }
     addLocal("local_root", "Local Disk (/)", "/");
+#endif
 }
 
 void FileBlastApp::applyEffectiveLayoutMode() {
@@ -428,10 +471,128 @@ void FileBlastApp::cycleLayoutPreference(int delta) {
     setLayoutPreference(kOrder[static_cast<std::size_t>(next)]);
 }
 
+std::optional<std::uint64_t> FileBlastApp::findCachedFileSize(const kitfs::Resource& resource) const {
+    if (browserView_) {
+        if (const auto* row = browserView_->controller().focusedRow();
+            row && row->kind == kitfs::ui::BrowserRow::Kind::Entry &&
+            row->uri == resource.uriString() &&
+            row->entry.size > 0) {
+            return row->entry.size;
+        }
+    }
+    return std::nullopt;
+}
+
+void FileBlastApp::handleFileOpened(kitfs::Resource resource) {
+    if (!resource.valid()) return;
+
+    // Default viewer for video files: launch MovieBlast directly with transferred credentials!
+    if (core::isVideoFilename(resource.displayName())) {
+        if (openVideoInMovieBlast(resource)) {
+            statusBanner_ = "OPENING IN MOVIEBLAST...";
+            statusBannerTimer_ = 2.6f;
+            return;
+        }
+    }
+
+    // Open all other files (and videos if MovieBlast is not installed) directly without a popup dialog;
+    // actions like Open With, Extract, Copy, Cut, Copy Path live on tap-and-hold (Phone) / Actions Rail (TV).
+    (void)openResourceExternally(resource, /*forceChooser=*/false);
+}
+
+bool FileBlastApp::openVideoInMovieBlast(const kitfs::Resource& resource) {
+    if (!resource.valid()) return false;
+
+    platform::MovieBlastLaunchRequest req;
+    req.displayTitle = resource.displayName();
+    req.filenameEncoding = std::string(
+        kitfs::textEncodingKey(fileSystem_.effectiveFilenameEncodingForUri(resource.uri()))
+    );
+
+    if (auto localPath = resource.uri().toLocalPath(); localPath.has_value()) {
+        req.mediaUri = localPath->string();
+    } else {
+        req.mediaUri = resource.uri().withoutCredentials().toString(false);
+        if (auto creds = fileSystem_.credentials().findForUri(resource.uri()); creds.has_value()) {
+            if (!creds->anonymous && (!creds->username.empty() || !creds->password.empty())) {
+                req.hasCredentials = true;
+                req.credUsername = creds->username;
+                req.credPassword = creds->password;
+                req.credDomain = creds->domain;
+                req.saveCredentials = fileSystem_.credentials().hasSavedCredentialsForUri(resource.uri());
+            }
+        }
+        // Provide a loopback HTTP stream fallback in case MovieBlast lacks a native client for
+        // this protocol (e.g. WebDAV/FTP on Android) while still preferring direct native SMB!
+        req.fallbackStreamUrl = streamServer_.serveResource(resource, findCachedFileSize(resource));
+    }
+
+    if (movieBlastLauncherOverride_) {
+        return movieBlastLauncherOverride_(req);
+    }
+    return platform_.launchMovieBlast(req);
+}
+
+bool FileBlastApp::openResourceExternally(
+    const kitfs::Resource& resource,
+    bool forceChooser,
+    std::optional<std::uint64_t> knownSize
+) {
+    if (!resource.valid()) return false;
+    const std::string title = resource.displayName();
+    const std::string mime = core::mimeTypeForFilename(title);
+
+    if (auto localPath = resource.uri().toLocalPath(); localPath.has_value()) {
+        const bool ok = externalLocalOpenerOverride_
+            ? externalLocalOpenerOverride_(*localPath, mime, title, forceChooser)
+            : platform_.openLocalFileExternally(*localPath, mime, title, forceChooser);
+        statusBanner_ = ok
+            ? (forceChooser ? "OPEN WITH..." : "OPENING FILE...")
+            : "NO APP FOUND - HOLD FILE FOR ACTIONS";
+        statusBannerTimer_ = 2.6f;
+        return ok;
+    }
+
+    // Remote file (SMB / WebDAV / FTP): stream via localhost HTTP Range server without ever
+    // sharing network credentials with third-party apps!
+    const std::optional<std::uint64_t> sizeHint = knownSize.has_value()
+        ? knownSize
+        : findCachedFileSize(resource);
+    const std::string streamUrl = streamServer_.serveResource(resource, sizeHint);
+    if (streamUrl.empty()) {
+        statusBanner_ = "FAILED TO START LOCAL STREAM SERVER";
+        statusBannerTimer_ = 3.2f;
+        return false;
+    }
+    const bool ok = externalStreamOpenerOverride_
+        ? externalStreamOpenerOverride_(streamUrl, mime, title, forceChooser)
+        : platform_.openStreamUrlExternally(streamUrl, mime, title, forceChooser);
+    statusBanner_ = ok
+        ? (forceChooser ? "OPEN WITH..." : "STREAMING FILE...")
+        : "NO APP FOUND - HOLD FILE FOR ACTIONS";
+    statusBannerTimer_ = 2.8f;
+    return ok;
+}
+
+void FileBlastApp::openResourceWithChooser(
+    const kitfs::Resource& resource,
+    std::optional<std::uint64_t> knownSize
+) {
+    (void)openResourceExternally(resource, /*forceChooser=*/true, knownSize);
+}
+
 void FileBlastApp::openFilePreview(const kitfs::Resource& resource) {
     const auto enc = fileSystem_.effectiveFilenameEncodingForUri(resource.uri());
+    const kitfs::Entry* cachedEntry = nullptr;
+    if (browserView_) {
+        if (const auto* row = browserView_->controller().focusedRow();
+            row && row->kind == kitfs::ui::BrowserRow::Kind::Entry &&
+            row->uri == resource.uriString()) {
+            cachedEntry = &row->entry;
+        }
+    }
     previewResource_ = resource;
-    previewData_ = core::loadFilePreview(resource, enc);
+    previewData_ = core::loadFilePreview(resource, enc, 128u * 1024u, cachedEntry);
     previewState_ = {};
     previewState_.focusedButton = 2; // Default focus on Close for fast Back/OK dismissal
     activeModal_ = ActiveModal::FilePreview;
@@ -439,31 +600,11 @@ void FileBlastApp::openFilePreview(const kitfs::Resource& resource) {
 
 void FileBlastApp::openPreviewExternally() {
     if (!previewResource_.has_value() || !previewResource_->valid()) return;
-    if (auto localPath = previewResource_->uri().toLocalPath(); localPath.has_value()) {
-        const std::string url = kitfs::Uri::fromLocalPath(*localPath).toString(false);
-        if (SDL_OpenURL(url.c_str())) {
-            statusBanner_ = "OPENED IN SYSTEM APP";
-        } else {
-            statusBanner_ = "COULD NOT OPEN EXTERNALLY";
-        }
-        statusBannerTimer_ = 2.5f;
-        return;
-    }
-
-    auto mat = previewResource_->materializeToLocalFile();
-    if (!mat) {
-        statusBanner_ = "DOWNLOAD ERROR: " + mat.error().message;
-        statusBannerTimer_ = 3.5f;
-        return;
-    }
-    openedExternalTemp_ = std::move(*mat);
-    const std::string url = kitfs::Uri::fromLocalPath(openedExternalTemp_->path()).toString(false);
-    if (SDL_OpenURL(url.c_str())) {
-        statusBanner_ = "OPENED REMOTE FILE IN SYSTEM APP";
-    } else {
-        statusBanner_ = "SAVED TEMP COPY: " + openedExternalTemp_->path().filename().string();
-    }
-    statusBannerTimer_ = 3.0f;
+    const std::optional<std::uint64_t> knownSize =
+        (previewData_ && previewData_->sizeBytes > 0)
+            ? std::optional<std::uint64_t>(previewData_->sizeBytes)
+            : std::nullopt;
+    openResourceWithChooser(*previewResource_, knownSize);
 }
 
 void FileBlastApp::openSettingsModal() {
@@ -498,6 +639,22 @@ int FileBlastApp::run() {
             running_ = false;
             break;
         }
+        if (events.enteredBackground) {
+            isBackgrounded_ = true;
+        }
+        if (events.enteredForeground) {
+            isBackgrounded_ = false;
+            if (browserView_) {
+                browserView_->handleTouchInput(kitfs::ui::TouchPhase::Cancel, 0.0f, 0.0f, nullptr);
+            }
+        }
+        if (events.renderReset && browserView_) {
+            try {
+                browserView_->rebuildGraphics();
+            } catch (const std::exception& ex) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Atlas rebuild error: %s", ex.what());
+            }
+        }
 
         for (char ch : events.typedChars) dispatchTextChar(ch);
         if (events.backspacePressed) dispatchBackspace();
@@ -505,8 +662,16 @@ int FileBlastApp::run() {
         for (const auto& ptr : events.pointerEvents) dispatchPointer(ptr);
         for (const auto cmd : events.commands) dispatchCommand(cmd);
 
+        if (browserView_) browserView_->controller().setNavigationHeld(
+            activeModal_ == ActiveModal::None ? events.verticalNavigation : 0);
         tickFrame(dt);
-        renderFrame();
+        if (!isBackgrounded_) {
+            try {
+                renderFrame();
+            } catch (const std::exception& ex) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Render error: %s", ex.what());
+            }
+        }
 
         ++frames;
         if (options_.headlessFrames > 0 && frames >= options_.headlessFrames) {
@@ -521,7 +686,8 @@ int FileBlastApp::run() {
 }
 
 void FileBlastApp::shutdown() {
-    openedExternalTemp_.reset();
+    if (pendingRunFile_.valid()) { pendingRunFile_.wait(); (void)pendingRunFile_.get(); }
+    streamServer_.stop();
     if (config_) {
         config_->save();
     }
@@ -532,6 +698,16 @@ void FileBlastApp::shutdown() {
 }
 
 void FileBlastApp::tickFrame(float dtSeconds) {
+    if (pendingRunFile_.valid() && pendingRunFile_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        auto file = pendingRunFile_.get();
+        if (!file) statusBanner_ = "RUN ERROR: " + file.error().message;
+        else {
+            runFiles_.push_back(std::move(*file));
+            statusBanner_ = platform_.runFile(runFiles_.back().path(), pendingRunTitle_)
+                ? "OPENING INSTALLER / APPLICATION..." : "UNABLE TO RUN THIS FILE";
+        }
+        statusBannerTimer_ = 3.0f;
+    }
     if (statusBannerTimer_ > 0.0f) {
         statusBannerTimer_ = std::max(0.0f, statusBannerTimer_ - dtSeconds);
         if (statusBannerTimer_ == 0.0f) {
@@ -1583,7 +1759,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
     const int btnW = (mw - 36 - gap * 2) / 3;
     const std::array<const char*, 3> labels = p.isArchivePreview
         ? std::array<const char*, 3> { "EXTRACT", "EXTRACT AUTO", "CLOSE" }
-        : std::array<const char*, 3> { "OPEN APP", "COPY PATH", "CLOSE" };
+        : std::array<const char*, 3> { "OPEN WITH", "COPY PATH", "CLOSE" };
     for (int i = 0; i < 3; ++i) {
         const bool focused = (previewState_.focusedButton == i);
         const kit2d::Rect br { mx + 18 + i * (btnW + gap), btnY, btnW, 42 };
