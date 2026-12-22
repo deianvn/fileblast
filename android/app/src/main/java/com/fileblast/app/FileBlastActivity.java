@@ -14,7 +14,6 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.widget.Toast;
 import java.io.File;
@@ -36,9 +35,9 @@ public final class FileBlastActivity extends Kit2DActivity {
             getWindow().setNavigationBarColor(barColor);
         }
 
-        if (mLayout != null) {
-            mLayout.setBackgroundColor(Color.parseColor("#0A0F1A"));
-            mLayout.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+        if (contentView() != null) {
+            contentView().setBackgroundColor(Color.parseColor("#0A0F1A"));
+            contentView().setOnApplyWindowInsetsListener((view, windowInsets) -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     Insets safe = windowInsets.getInsets(
                             WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -56,7 +55,7 @@ public final class FileBlastActivity extends Kit2DActivity {
                 }
                 return windowInsets;
             });
-            mLayout.requestApplyInsets();
+            contentView().requestApplyInsets();
         }
 
         ensureStoragePermission();
@@ -92,14 +91,11 @@ public final class FileBlastActivity extends Kit2DActivity {
     }
 
     @Override
-    protected String[] getLibraries() {
-        return new String[] {
-            "SDL3",
-            "main"
-        };
+    protected boolean handleBackAsEscape() {
+        return true;
     }
 
-    // Called via JNI from the SDL thread to open a local file safely with content:// + MIME type.
+    // Called from the render thread to open a local file with content:// + MIME type.
     // When forceChooser is false (single tap), opens directly in the default app; when true (Open With),
     // always presents Android's app chooser.
     public boolean openLocalFileExternal(
@@ -156,7 +152,7 @@ public final class FileBlastActivity extends Kit2DActivity {
         return true;
     }
 
-    // Called via JNI from the SDL thread to stream a remote SMB/WebDAV/FTP file via localhost HTTP.
+    // Called from the render thread to stream a remote file via localhost HTTP.
     // Never exposes remote credentials to third-party apps.
     public boolean openStreamUrlExternal(
             final String url,
@@ -197,7 +193,7 @@ public final class FileBlastActivity extends Kit2DActivity {
         return true;
     }
 
-    // Called via JNI from the SDL thread to launch MovieBlast directly for video files,
+    // Called from the render thread to launch MovieBlast directly for video files,
     // transferring remote credentials exclusively via an explicit Intent to com.movieblast.app.
     public boolean openInMovieBlast(
             final String mediaUri,
@@ -245,21 +241,4 @@ public final class FileBlastActivity extends Kit2DActivity {
         return true;
     }
 
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
-            return super.dispatchKeyEvent(event);
-        }
-        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-            onBackPressed();
-        }
-        return true;
-    }
-
-    @Override
-    @SuppressWarnings("deprecation")
-    public void onBackPressed() {
-        onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
-        onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
-    }
 }

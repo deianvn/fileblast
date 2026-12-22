@@ -3,7 +3,7 @@
 #include "core/FileBlastConfig.hpp"
 #include "core/FilePreview.hpp"
 #include "core/LocalHttpStreamServer.hpp"
-#include "platform/SdlPlatform.hpp"
+#include "platform/AppPlatform.hpp"
 
 #include <kit2d/scene/Viewport.hpp>
 #include <kit2d/sprite/SpriteBatch.hpp>
@@ -94,7 +94,7 @@ public:
     }
 
     void dispatchCommand(platform::UiCommand cmd);
-    void dispatchTouch(platform::TouchEventPhase phase, float x, float y);
+    void dispatchTouch(platform::TouchEventPhase phase, float x, float y, bool fromMouse = false);
     void dispatchPointer(const platform::PointerEvent& ptr);
     void dispatchTextChar(char ch);
     void dispatchBackspace();
@@ -171,8 +171,8 @@ private:
     void renderSettingsModal(kit2d::Graphics& g, int uiW, int uiH);
 
     LaunchOptions options_ {};
-    platform::DeviceFormFactor detectedFormFactor_ { platform::DeviceFormFactor::Auto };
-    platform::SdlPlatform platform_;
+    kit2d::DeviceFormFactor detectedFormFactor_ { kit2d::DeviceFormFactor::Desktop };
+    platform::AppPlatform platform_;
     kit2d::Viewport uiViewport_ { 1280.0f, 720.0f, kit2d::Viewport::Fit };
     kit2d::SpriteBatch spriteBatch_ { 2048 };
     int logicalW_ { 1280 };

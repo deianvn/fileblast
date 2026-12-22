@@ -1,7 +1,6 @@
 #include "ui/FileBlastApp.hpp"
-#include "ui/BitmapFont.hpp"
+#include <kit2d/core/BitmapFont.hpp>
 
-#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +11,7 @@
 #include <ctime>
 
 namespace fileblast::ui {
+using kit2d::BitmapFont;
 namespace {
 
 constexpr int kTvWidth = 1280;
@@ -112,24 +112,12 @@ kitfs::ui::Theme makeFileBlastTheme() {
 }
 
 std::filesystem::path resolveDefaultDataDir() {
-    std::unique_ptr<char, decltype(&SDL_free)> raw {
-        SDL_GetPrefPath("fileblast", "fileblast"),
-        SDL_free
-    };
-    if (raw && raw.get()[0] != '\0') {
-        return std::filesystem::path { raw.get() };
+    try {
+        return kit2d::preferencePath("fileblast", "fileblast");
+    } catch (const kit2d::Err& error) {
+        kit2d::logWarning(error.what());
+        return std::filesystem::current_path() / "fileblast-data";
     }
-    return std::filesystem::current_path() / "fileblast-data";
-}
-
-kitfs::ui::TouchPhase toKitfsTouchPhase(platform::TouchEventPhase p) noexcept {
-    switch (p) {
-    case platform::TouchEventPhase::Down: return kitfs::ui::TouchPhase::Down;
-    case platform::TouchEventPhase::Move: return kitfs::ui::TouchPhase::Move;
-    case platform::TouchEventPhase::Up: return kitfs::ui::TouchPhase::Up;
-    case platform::TouchEventPhase::Cancel: return kitfs::ui::TouchPhase::Cancel;
-    }
-    return kitfs::ui::TouchPhase::Cancel;
 }
 
 } // namespace
@@ -150,7 +138,7 @@ bool FileBlastApp::isPhoneLayout() const noexcept {
 
 bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOut) {
     options_ = options;
-    detectedFormFactor_ = platform::detectPlatformFormFactor();
+    detectedFormFactor_ = kit2d::deviceFormFactor();
 
     const auto dataDir = options.dataDirOverride.empty()
         ? resolveDefaultDataDir()
@@ -178,7 +166,7 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
 
     const bool startAsPhone = (layoutPref_ == core::LayoutPreference::Phone) ||
         (layoutPref_ == core::LayoutPreference::Auto &&
-         detectedFormFactor_ == platform::DeviceFormFactor::Phone);
+         detectedFormFactor_ == kit2d::DeviceFormFactor::Phone);
 
     platform::PlatformConfig pcfg;
     pcfg.windowTitle = "FileBlast";
@@ -189,7 +177,7 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
         ? options.windowHeightOverride
         : (startAsPhone ? kPhoneHeight : kTvHeight);
     pcfg.fullscreen = options.fullscreen ||
-        detectedFormFactor_ == platform::DeviceFormFactor::Tv;
+        detectedFormFactor_ == kit2d::DeviceFormFactor::Tv;
     pcfg.hidden = options.hidden;
     if (!platform_.initialize(pcfg, errorOut)) {
         return false;
@@ -210,33 +198,30 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
 
     configureDefaultMounts();
 
-    browserView_ = std::make_unique<kitfs::ui::BrowserView>(fileSystem_, makeFileBlastTheme());
-    browserView_->prepare();
-    applyEffectiveLayoutMode();
-
-    auto& ctrl = browserView_->controller();
-    ctrl.setHeaderTitle("FILEBLAST");
-    ctrl.setAddSourceLabel("Add SMB / WebDAVS / FTP / Local Source");
-    ctrl.setAutoDiscoveryEnabled(true);
-    ctrl.setShowHiddenFiles(showHiddenFiles_);
-    ctrl.setAsyncOperationsEnabled(!options.hidden);
-    ctrl.setActions(kitfs::ui::Actions::ALL);
-    ctrl.setFileFilter(kitfs::ui::Filter::ALL);
-    kitfs::ui::BrowserCallbacks callbacks;
+    kitfs::ui::BrowserConfig browser;
+    browser.title = "FILEBLAST";
+    browser.theme = makeFileBlastTheme();
+    browser.desktopMouse = detectedFormFactor_ == kit2d::DeviceFormFactor::Desktop;
+    browser.addSourceLabel = "Add SMB / WebDAVS / FTP / Local Source";
+    browser.showHiddenFiles = showHiddenFiles_;
+    browser.asyncOperations = !options.hidden;
+    auto& callbacks = browser.callbacks;
     callbacks.onOpenFile = [this](kitfs::Resource resource) {
         handleFileOpened(std::move(resource));
     };
     callbacks.onOpenWith = [this](kitfs::Resource resource) {
         openResourceWithChooser(resource);
     };
-    callbacks.canRun = [this](const kitfs::Resource& resource) {
 #if defined(__ANDROID__)
+    callbacks.canRun = [](const kitfs::Resource& resource) {
         return kitfs::ui::FileFilter(kitfs::ui::Filter::APK).matches(resource.name());
+    };
 #else
+    callbacks.canRun = [this](const kitfs::Resource& resource) {
         const auto local = resource.uri().toLocalPath();
         return local && platform_.canRunFile(*local);
-#endif
     };
+#endif
     callbacks.onRun = [this](kitfs::Resource resource) {
         if (pendingRunFile_.valid()) return;
         pendingRunTitle_ = resource.displayName();
@@ -257,11 +242,12 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
     callbacks.onRequestClose = [this]() {
         running_ = false;
     };
-    callbacks.onCopyPathToClipboard = [](const std::string& path) -> bool {
-        return SDL_SetClipboardText(path.c_str());
-    };
-    ctrl.setCallbacks(std::move(callbacks));
+    callbacks.onCopyPathToClipboard = kit2d::setClipboardText;
+    browserView_ = std::make_unique<kitfs::ui::BrowserView>(fileSystem_, std::move(browser));
+    browserView_->prepare();
+    applyEffectiveLayoutMode();
 
+    auto& ctrl = browserView_->controller();
     if (!options.initialPathOrUri.empty()) {
         if (!ctrl.openPath(options.initialPathOrUri)) {
             ctrl.openSourcesRoot();
@@ -341,9 +327,9 @@ void FileBlastApp::applyEffectiveLayoutMode() {
         browserView_->setLayoutMode(kitfs::ui::LayoutMode::Phone);
         break;
     case core::LayoutPreference::Auto:
-        if (detectedFormFactor_ == platform::DeviceFormFactor::Tv) {
+        if (detectedFormFactor_ == kit2d::DeviceFormFactor::Tv) {
             browserView_->setLayoutMode(kitfs::ui::LayoutMode::Tv);
-        } else if (detectedFormFactor_ == platform::DeviceFormFactor::Phone) {
+        } else if (detectedFormFactor_ == kit2d::DeviceFormFactor::Phone) {
             browserView_->setLayoutMode(kitfs::ui::LayoutMode::Phone);
         } else {
             browserView_->setLayoutMode(kitfs::ui::LayoutMode::Auto);
@@ -359,7 +345,7 @@ kit2d::Point FileBlastApp::computeLogicalUiSize() const {
 
     const bool usePhoneLogical = (layoutPref_ == core::LayoutPreference::Phone) ||
         (layoutPref_ == core::LayoutPreference::Auto &&
-         (detectedFormFactor_ == platform::DeviceFormFactor::Phone ||
+         (detectedFormFactor_ == kit2d::DeviceFormFactor::Phone ||
           outH > outW || outW < 820));
 
     if (!usePhoneLogical) {
@@ -387,15 +373,7 @@ bool FileBlastApp::isTextEntryActive() const noexcept {
             addSourceModal_.focusedField == AddSourceModalState::Field::Domain;
     }
     if (activeModal_ == ActiveModal::None && browserView_) {
-        const auto& ctrl = browserView_->controller();
-        if (ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal &&
-            ctrl.credentialsDialog().has_value() &&
-            !ctrl.credentialsDialog()->oskOpen) {
-            const auto f = ctrl.credentialsDialog()->focusedField;
-            return f == kitfs::ui::CredentialsDialogState::Field::Username ||
-                f == kitfs::ui::CredentialsDialogState::Field::Password ||
-                f == kitfs::ui::CredentialsDialogState::Field::Domain;
-        }
+        return browserView_->controller().wantsTextInput();
     }
     return false;
 }
@@ -495,8 +473,7 @@ void FileBlastApp::handleFileOpened(kitfs::Resource resource) {
         }
     }
 
-    // Open all other files (and videos if MovieBlast is not installed) directly without a popup dialog;
-    // actions like Open With, Extract, Copy, Cut, Copy Path live on tap-and-hold (Phone) / Actions Rail (TV).
+    // Normal activation opens the file directly; Open With is a separate action.
     (void)openResourceExternally(resource, /*forceChooser=*/false);
 }
 
@@ -541,6 +518,9 @@ bool FileBlastApp::openResourceExternally(
     if (!resource.valid()) return false;
     const std::string title = resource.displayName();
     const std::string mime = core::mimeTypeForFilename(title);
+    const char* noAppHint = detectedFormFactor_ == kit2d::DeviceFormFactor::Desktop
+        ? "NO APP - RIGHT-CLICK FOR ACTIONS"
+        : "NO APP FOUND - HOLD FILE FOR ACTIONS";
 
     if (auto localPath = resource.uri().toLocalPath(); localPath.has_value()) {
         const bool ok = externalLocalOpenerOverride_
@@ -548,7 +528,7 @@ bool FileBlastApp::openResourceExternally(
             : platform_.openLocalFileExternally(*localPath, mime, title, forceChooser);
         statusBanner_ = ok
             ? (forceChooser ? "OPEN WITH..." : "OPENING FILE...")
-            : "NO APP FOUND - HOLD FILE FOR ACTIONS";
+            : noAppHint;
         statusBannerTimer_ = 2.6f;
         return ok;
     }
@@ -569,7 +549,7 @@ bool FileBlastApp::openResourceExternally(
         : platform_.openStreamUrlExternally(streamUrl, mime, title, forceChooser);
     statusBanner_ = ok
         ? (forceChooser ? "OPEN WITH..." : "STREAMING FILE...")
-        : "NO APP FOUND - HOLD FILE FOR ACTIONS";
+        : noAppHint;
     statusBannerTimer_ = 2.8f;
     return ok;
 }
@@ -635,41 +615,46 @@ int FileBlastApp::run() {
 
         const bool simTouch = isPhoneLayout() && activeModal_ != ActiveModal::AddSource;
         const auto events = platform_.pollEvents(isTextEntryActive(), simTouch);
-        if (events.quitRequested) {
+        if (events.input.quitRequested) {
             running_ = false;
             break;
         }
-        if (events.enteredBackground) {
+        if (events.input.enteredBackground) {
             isBackgrounded_ = true;
         }
-        if (events.enteredForeground) {
+        if (events.input.enteredForeground) {
             isBackgrounded_ = false;
             if (browserView_) {
-                browserView_->handleTouchInput(kitfs::ui::TouchPhase::Cancel, 0.0f, 0.0f, nullptr);
+                browserView_->handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Cancel});
             }
         }
-        if (events.renderReset && browserView_) {
+        if (events.input.renderReset && browserView_) {
             try {
                 browserView_->rebuildGraphics();
             } catch (const std::exception& ex) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Atlas rebuild error: %s", ex.what());
+                kit2d::logError((std::string("Atlas rebuild error: ") + ex.what()).c_str());
             }
         }
 
-        for (char ch : events.typedChars) dispatchTextChar(ch);
-        if (events.backspacePressed) dispatchBackspace();
-        for (const auto& t : events.touchEvents) dispatchTouch(t.phase, t.x, t.y);
-        for (const auto& ptr : events.pointerEvents) dispatchPointer(ptr);
+        for (char ch : events.text.typedChars) dispatchTextChar(ch);
+        if (events.text.backspacePressed) dispatchBackspace();
+        for (const auto& event : events.input.pointerEvents) {
+            if (const auto* t = std::get_if<kit2d::TouchEvent>(&event)) {
+                dispatchTouch(t->phase, t->x, t->y, t->fromMouse);
+            } else {
+                dispatchPointer(std::get<platform::PointerEvent>(event));
+            }
+        }
         for (const auto cmd : events.commands) dispatchCommand(cmd);
 
         if (browserView_) browserView_->controller().setNavigationHeld(
-            activeModal_ == ActiveModal::None ? events.verticalNavigation : 0);
+            activeModal_ == ActiveModal::None ? events.input.verticalNavigation : 0);
         tickFrame(dt);
         if (!isBackgrounded_) {
             try {
                 renderFrame();
             } catch (const std::exception& ex) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Render error: %s", ex.what());
+                kit2d::logError((std::string("Render error: ") + ex.what()).c_str());
             }
         }
 
@@ -677,7 +662,7 @@ int FileBlastApp::run() {
         if (options_.headlessFrames > 0 && frames >= options_.headlessFrames) {
             running_ = false;
         } else {
-            SDL_Delay(16);
+            kit2d::delay(16);
         }
     }
 
@@ -757,9 +742,10 @@ void FileBlastApp::dispatchCommand(platform::UiCommand cmd) {
 
     if (!browserView_) return;
     auto& ctrl = browserView_->controller();
-    const bool inModal = ctrl.isBusy() ||
+    const bool inModal = ctrl.isBusy() || ctrl.hasContextPopup() ||
         ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal;
+        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal ||
+        ctrl.focusPane() == kitfs::ui::FocusPane::DeleteConfirmation;
 
     switch (cmd) {
     case platform::UiCommand::Up: ctrl.handleCommand(kitfs::ui::NavCommand::Up); break;
@@ -782,7 +768,7 @@ void FileBlastApp::dispatchCommand(platform::UiCommand cmd) {
     }
 }
 
-void FileBlastApp::dispatchTouch(platform::TouchEventPhase phase, float x, float y) {
+void FileBlastApp::dispatchTouch(platform::TouchEventPhase phase, float x, float y, bool fromMouse) {
     const kit2d::Vec2 world = uiViewport_.unproject({ x, y });
 
     if (activeModal_ == ActiveModal::AddSource) {
@@ -834,10 +820,10 @@ void FileBlastApp::dispatchTouch(platform::TouchEventPhase phase, float x, float
 
     if (!browserView_) return;
     if (phase == platform::TouchEventPhase::Up && handleBrowserHeaderPillTap(world.x, world.y)) {
-        browserView_->handleTouchInput(kitfs::ui::TouchPhase::Cancel, x, y, &uiViewport_);
+        browserView_->handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Cancel});
         return;
     }
-    browserView_->handleTouchInput(toKitfsTouchPhase(phase), x, y, &uiViewport_);
+    browserView_->handleInput(kit2d::TouchEvent {phase, x, y, fromMouse}, &uiViewport_);
 }
 
 void FileBlastApp::dispatchPointer(const platform::PointerEvent& ptr) {
@@ -866,18 +852,13 @@ void FileBlastApp::dispatchPointer(const platform::PointerEvent& ptr) {
     if (ptr.leftClick && handleBrowserHeaderPillTap(world.x, world.y)) {
         return;
     }
-    browserView_->handlePointerInput(ptr.x, ptr.y, ptr.leftClick, ptr.rightClick, ptr.scrollY, &uiViewport_);
+    browserView_->handleInput(ptr, &uiViewport_);
 }
 
 bool FileBlastApp::handleBrowserHeaderPillTap(float wx, float wy) {
     if (!browserView_ || activeModal_ != ActiveModal::None) return false;
     const auto& ctrl = browserView_->controller();
-    if (ctrl.isBusy() ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ContextMenu) {
-        return false;
-    }
+    if (ctrl.hasOverlay()) return false;
 
     if (isPhoneLayout()) {
         const kit2d::Rect setBtn { logicalW_ - 82, 11, 70, 30 };
@@ -1283,7 +1264,7 @@ void FileBlastApp::handlePreviewCommand(platform::UiCommand cmd) {
         } else if (previewState_.focusedButton == 0) {
             openPreviewExternally();
         } else if (previewState_.focusedButton == 1) {
-            (void)SDL_SetClipboardText(previewData_->copyablePath.c_str());
+            (void)kit2d::setClipboardText(previewData_->copyablePath);
             statusBanner_ = "COPIED PATH: " + previewData_->copyablePath;
             statusBannerTimer_ = 2.6f;
         } else {
@@ -1404,12 +1385,7 @@ void FileBlastApp::renderFrame() {
     }
     uiViewport_.update(logicalW_, logicalH_);
 
-    // Map SDL renderer coordinate space cleanly to logical UI dimensions
-    if (SDL_Renderer* r = platform_.sdlRenderer()) {
-        SDL_SetRenderLogicalPresentation(
-            r, logicalW_, logicalH_, SDL_LOGICAL_PRESENTATION_LETTERBOX
-        );
-    }
+    g.setLogicalSize(logicalW_, logicalH_);
 
     g.setColor(10, 15, 26, 255);
     g.clear();
@@ -1424,9 +1400,10 @@ void FileBlastApp::renderFrame() {
         renderSettingsModal(g, logicalW_, logicalH_);
     }
 
-    if (!statusBanner_.empty()) {
+    const auto* ctrl = browserController();
+    if (!statusBanner_.empty() && !(ctrl && ctrl->hasContextPopup())) {
         const int maxChars = std::max(24, (logicalW_ - 48) / 12);
-        const std::string text = kitfs::ui::truncateUtf8(statusBanner_, static_cast<std::size_t>(maxChars));
+        const std::string text = kit2d::truncateUtf8(statusBanner_, static_cast<std::size_t>(maxChars));
         const int bw = std::min(logicalW_ - 24, BitmapFont::measureWidth(text, 2) + 28);
         const int bx = (logicalW_ - bw) / 2;
         const int by = isPhoneLayout() ? (logicalH_ - 96) : 14;
@@ -1457,12 +1434,7 @@ void FileBlastApp::renderBrowser(kit2d::Graphics& g, int uiW, int uiH) {
 
     if (activeModal_ != ActiveModal::None) return;
     const auto& ctrl = browserView_->controller();
-    if (ctrl.isBusy() ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ContextMenu) {
-        return;
-    }
+    if (ctrl.hasOverlay()) return;
 
     if (isPhoneLayout()) {
         // Compact thumb-tappable Settings button in top-right header
@@ -1520,7 +1492,7 @@ void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {
     BitmapFont::drawText(g, "ADD STORAGE SOURCE", mx + 18, my + 16, 2, 56, 189, 248);
     BitmapFont::drawText(
         g,
-        kitfs::ui::truncateUtf8(
+        kit2d::truncateUtf8(
             isPhoneLayout()
                 ? "TAP FIELDS TO EDIT  |  BLANK USER = GUEST"
                 : "TYPE OR PRESS OK FOR KEYBOARD  |  BLANK USER = GUEST",
@@ -1549,7 +1521,7 @@ void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {
         const std::uint8_t c = (isPlaceholder && !focused) ? 128 : 241;
         BitmapFont::drawText(
             g,
-            kitfs::ui::truncateUtf8(display, static_cast<std::size_t>(maxValChars)),
+            kit2d::truncateUtf8(display, static_cast<std::size_t>(maxValChars)),
             box.x + 10,
             box.y + 10,
             2,
@@ -1668,7 +1640,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
 
     BitmapFont::drawText(
         g,
-        kitfs::ui::truncateUtf8(p.displayName, static_cast<std::size_t>(std::max(14, maxChars - 8))),
+        kit2d::truncateUtf8(p.displayName, static_cast<std::size_t>(std::max(14, maxChars - 8))),
         mx + 28 + badgeW,
         my + 22,
         2,
@@ -1680,7 +1652,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
     const std::string meta = p.category + "  |  " + p.formattedSize + "  |  " + p.modifiedText;
     BitmapFont::drawText(
         g,
-        kitfs::ui::truncateUtf8(meta, static_cast<std::size_t>(maxChars)),
+        kit2d::truncateUtf8(meta, static_cast<std::size_t>(maxChars)),
         mx + 18,
         my + 52,
         2,
@@ -1703,7 +1675,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
         for (int i = 0; i < fitLines && (start + i) < static_cast<int>(p.textLines.size()); ++i) {
             BitmapFont::drawText(
                 g,
-                kitfs::ui::truncateUtf8(p.textLines[static_cast<std::size_t>(start + i)], static_cast<std::size_t>(lineChars)),
+                kit2d::truncateUtf8(p.textLines[static_cast<std::size_t>(start + i)], static_cast<std::size_t>(lineChars)),
                 box.x + 10,
                 box.y + 10 + i * lineH,
                 2,
@@ -1722,7 +1694,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
         BitmapFont::drawText(g, "PATH:", box.x + 14, box.y + 18, 2, 148, 163, 184);
         BitmapFont::drawText(
             g,
-            kitfs::ui::truncateUtf8(p.displayPath, static_cast<std::size_t>(std::max(18, (box.width - 28) / 12))),
+            kit2d::truncateUtf8(p.displayPath, static_cast<std::size_t>(std::max(18, (box.width - 28) / 12))),
             box.x + 14,
             box.y + 42,
             2,
@@ -1743,7 +1715,7 @@ void FileBlastApp::renderPreviewModal(kit2d::Graphics& g, int uiW, int uiH) {
         if (!p.previewError.empty()) {
             BitmapFont::drawText(
                 g,
-                kitfs::ui::truncateUtf8("NOTE: " + p.previewError, static_cast<std::size_t>(maxChars - 2)),
+                kit2d::truncateUtf8("NOTE: " + p.previewError, static_cast<std::size_t>(maxChars - 2)),
                 box.x + 14,
                 box.y + 112,
                 2,
@@ -1811,7 +1783,7 @@ void FileBlastApp::renderSettingsModal(kit2d::Graphics& g, int uiW, int uiH) {
         const bool focused = (settingsIndex_ == i);
         drawPanel(g, { mx + 18, ry, mw - 36, rowH }, focused, focused);
         BitmapFont::drawText(g, rows[static_cast<std::size_t>(i)].title, mx + 32, ry + 19, 2, 241, 245, 249);
-        const std::string val = kitfs::ui::truncateUtf8(
+        const std::string val = kit2d::truncateUtf8(
             rows[static_cast<std::size_t>(i)].value,
             static_cast<std::size_t>(maxValChars)
         );

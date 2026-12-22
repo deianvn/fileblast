@@ -3,7 +3,10 @@
 #include "ui/FileBlastApp.hpp"
 
 #include <kitfs/kitfs.hpp>
+#include <kit2d/testing/Runtime.hpp>
 
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <tuple>
@@ -285,6 +288,86 @@ void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
     std::filesystem::remove_all(dataDir);
 }
 
+void testDesktopMouseActions() {
+    struct TempDir {
+        std::filesystem::path root = std::filesystem::temp_directory_path() /
+            ("fileblast_mouse_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        ~TempDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(root, ec);
+            if (ec) kit2d::logWarning(ec.message().c_str());
+        }
+    } tmp;
+    const auto files = tmp.root / "files";
+    std::filesystem::create_directories(files / "folder");
+    kitfs::FileSystem seed;
+    FB_REQUIRE(seed.localResource(files / "note.txt").writeText("hello").ok(), "Write note.txt");
+
+    LaunchOptions opts;
+    opts.dataDirOverride = tmp.root / "data";
+    opts.initialPathOrUri = files.string();
+    opts.layoutOverride = LayoutPreference::Phone;
+    opts.hidden = true;
+    opts.headlessFrames = 1;
+    FileBlastApp app;
+    std::string err;
+    FB_REQUIRE(app.initialize(opts, &err), "Init desktop mouse test: " + err);
+    auto& ctrl = *app.browserController();
+    std::vector<std::string> opens;
+    app.setExternalOpenersForTest(
+        [&](const std::filesystem::path& path, const std::string&, const std::string&, bool chooser) {
+            opens.push_back(path.filename().string() + (chooser ? "|chooser" : "|direct"));
+            return true;
+        }, {});
+
+    app.renderSingleFrame();
+    app.dispatchTouch(TouchEventPhase::Down, 100.0f, 272.0f, /*fromMouse=*/true);
+    app.tickFrame(0.75f);
+    FB_REQUIRE(!ctrl.contextMenu() && opens.empty(), "Holding the mouse did not trigger touch actions");
+    app.dispatchTouch(TouchEventPhase::Up, 100.0f, 272.0f, /*fromMouse=*/true);
+    FB_REQUIRE(opens.size() == 1 && opens.back() == "note.txt|direct", "Left click opened the file once");
+
+    app.setLayoutPreference(LayoutPreference::Tv);
+    app.renderSingleFrame();
+    app.dispatchPointer({ 100.0f, 208.0f, false, true });
+    FB_REQUIRE(ctrl.hasContextPopup() && ctrl.contextMenu()->title == "folder",
+               "Right-click targeted the folder instead of entering it or focusing the rail");
+    app.renderSingleFrame();
+    app.dispatchPointer({ 700.0f, 256.0f, true });
+    FB_REQUIRE(!ctrl.contextMenu() && opens.size() == 1, "Outside click dismissed without opening the file underneath");
+
+    app.dispatchPointer({ 100.0f, 256.0f, false, true });
+    FB_REQUIRE(ctrl.contextMenu() && ctrl.contextMenu()->title == "note.txt", "Right-click targeted the file");
+    app.dispatchPointer({ 120.0f, 310.0f, true });
+    FB_REQUIRE(!ctrl.contextMenu() && ctrl.clipboard().items.size() == 1 &&
+                   ctrl.clipboard().items.front().filename() == "note.txt",
+               "Clicking Copy in the popup copied the right-clicked file");
+
+    ctrl.activateAction(kitfs::ui::ActionKind::DeletePermanently);
+    FB_REQUIRE(ctrl.deleteConfirmation(), "Permanent deletion requires a confirmation");
+    app.dispatchCommand(UiCommand::Settings);
+    FB_REQUIRE(app.activeModal() == ActiveModal::None, "Settings cannot cover the deletion confirmation");
+    app.renderSingleFrame();
+    if (const auto* capture = std::getenv("FILEBLAST_CAPTURE_DELETE_DIALOG")) {
+        kit2d::Graphics graphics;
+        const auto size = graphics.getPhysicalOutputSize();
+        kit2d::testing::resizeWindow(1280, 720);
+        app.renderSingleFrame();
+        kit2d::testing::saveFrame(capture);
+        kit2d::testing::resizeWindow(size.x, size.y);
+    }
+    app.dispatchCommand(UiCommand::Confirm);
+    FB_REQUIRE(!ctrl.deleteConfirmation() && std::filesystem::exists(files / "note.txt"),
+               "The host forwards Confirm to the default Cancel choice without deleting the file");
+
+    app.setLayoutPreference(LayoutPreference::Phone);
+    app.renderSingleFrame();
+    kit2d::testing::click(kit2d::MouseButton::Secondary, 100.0f, 272.0f);
+    kit2d::testing::click(kit2d::MouseButton::Primary, 120.0f, 292.0f);
+    FB_REQUIRE(app.run() == 0, "Process desktop mouse clicks in a narrow window");
+    FB_REQUIRE(opens.size() == 2 && opens.back() == "note.txt|chooser", "Right-click then Open With used the chooser");
+}
+
 void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     const auto root = std::filesystem::temp_directory_path() / "fileblast_phone_integration_test";
     std::filesystem::remove_all(root);
@@ -387,7 +470,8 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(2));
     app.tickFrame(0.50f);
     FB_REQUIRE(
-        app.browserController()->focusPane() == kitfs::ui::FocusPane::ContextMenu,
+        app.browserController()->focusPane() == kitfs::ui::FocusPane::ContextMenu &&
+            !app.browserController()->hasContextPopup(),
         "Holding finger opened KitFS Context Actions bottom sheet"
     );
     app.renderSingleFrame();
@@ -669,6 +753,7 @@ void testMovieBlastDefaultVideoHandoffAndOpenWithChooser() {
 
 void runAll() {
     testTvLayoutSmbRegisterCp1251PreviewAndSettings();
+    testDesktopMouseActions();
     testPhoneLayoutTapNavigateDragScrollAndLongPressActions();
     testMovieBlastDefaultVideoHandoffAndOpenWithChooser();
 }

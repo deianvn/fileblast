@@ -11,7 +11,8 @@ chooses a numbered output name instead of overwriting an archive.
 The updated Kit2D font module provides smooth cached browser text when available.
 Holding the D-pad or Up/Down key continuously moves selection; release stops it.
 
-A fast, clean, cross-device **Files app for Phones and TVs**, powered by **KitFS**, **`kit2d` v0.7**, and **SDL3**.
+A cross-device **Files app for desktop, phones and TVs**. KitFS provides file
+access and browsing. Kit2D owns the window, rendering, input and clipboard.
 
 FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, landscape displays) and **KitFS Phone layout** on phones (Android, iOS, portrait/touch displays)—giving you one unified file manager for **Local storage**, **SMB/SMBS**, **WebDAV/WebDAVS**, and **FTP/FTPS**.
 
@@ -30,7 +31,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 - **MovieBlast Video Integration & `Open With`**:
   - **Default Video Viewer**: Tapping/opening video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.webm`, `.m4v`, `.ts`, `.m2ts`, `.wmv`, `.flv`, `.3gp`, `.mpg`, `.mpeg`) automatically launches **MovieBlast**—no manual setup in MovieBlast required.
   - **Automatic Remote Credential Transfer**: When opening a video on an SMB/WebDAV/FTP share, FileBlast securely transfers the share's credentials and filename encoding directly to MovieBlast (via an explicit Android Intent to `com.movieblast.app` or a `0600` one-shot handoff file deleted immediately on read on desktop) plus a localhost HTTP Range fallback stream if MovieBlast lacks native support for a protocol.
-  - **`Open With` Action**: Available in the **Actions Rail** (TV) and **Long-Press Context Actions Sheet** (Phone) on any file to choose another installed app—streaming remote files over localhost HTTP without ever sharing credentials with third-party apps.
+  - **`Open With` Action**: Available in the **right-click menu** (desktop), **Actions Rail** (TV), and **Long-Press Context Actions Sheet** (Phone) on any file to choose another installed app—streaming remote files over localhost HTTP without ever sharing credentials with third-party apps.
 - **Built-in File Preview & Details**:
   - Opening text, code, config, markdown, or subtitle files opens a scrollable **Unicode Text Preview** (supports UTF-8 and legacy codepages like `cp1251` / `cp1253`).
   - Opening `.zip` or `.rar` archives opens an **Archive Contents Preview** showing the entry list, smart subfolder hint, and one-click **`EXTRACT`** / **`EXTRACT AUTO`** actions.
@@ -39,6 +40,22 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
   - Full UTF-8 Cyrillic/Greek/Latin-Extended UI rendering plus configurable default and per-mount fallback filename encoding (`auto`, `cp1251`, `cp1253`, `koi8-r`, `iso-8859-7`, `cp1250`–`cp1257`).
 
 ## Controls
+
+### Desktop (Mouse)
+
+Right-click a file or folder for its actions at the pointer. Left-click an action to run it, or click outside the menu or press `Escape` to dismiss it. Left-clicking a row opens it or toggles selection. Holding the mouse button never opens the touch sheet, even in a narrow window or with `--phone`.
+
+**Move to Recycle Bin** uses the local operating system's trash without a confirmation
+dialog. It never silently switches to permanent deletion. **Delete Permanently...**
+works on writable local/remote items and requires explicit confirmation, with Cancel
+selected initially. Both actions support selections and folders.
+
+A **Recycle Bin** source appears only when KitFS's native integration supports full
+system-bin listing and restoration (Linux GIO/GVfs). It offers **Restore**,
+**Restore All**, and confirmed permanent deletion. Restores never overwrite existing
+files. On macOS, Move to Recycle Bin uses Finder's Trash, but browsing/restoring it
+stays in Finder; FileBlast shows no private or partial bin. Native bin actions are
+unavailable on Android/tvOS and builds without a native integration.
 
 ### TV Mode (Remote / Gamepad / Keyboard)
 | Input | Action |
@@ -64,6 +81,14 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 
 ## Build & Test
 
+Use matching KitFS 0.2 and Kit2D 0.7.1 checkouts beside FileBlast, or set
+`FILEBLAST_KITFS_SOURCE_DIR` and `FILEBLAST_KIT2D_SOURCE_DIR`. For Android,
+stage the launcher from that Kit2D checkout before the Gradle build:
+
+```sh
+cmake -DKIT2D_DEPENDENCY_DIR="$PWD/.deps" -DKIT2D_EXTENDED_IMAGES=OFF -P ../kit2d/cmake-modules/PrepareAndroid.cmake
+```
+
 ```sh
 cmake -S . -B build
 cmake --build build --parallel
@@ -76,7 +101,7 @@ ctest --test-dir build --output-on-failure
 # Auto-detect (TV on wide/TV platforms, Phone on mobile/portrait)
 ./build/fileblast
 
-# Preview Phone mode on desktop (480x860 portrait, tap & mouse-hold for Actions)
+# Preview Phone mode on desktop (480x860 portrait, right-click for actions)
 ./build/fileblast --phone
 
 # Force TV mode (1280x720 landscape, D-pad & Actions Rail)

@@ -79,7 +79,7 @@ std::string_view layoutPreferenceKey(LayoutPreference pref) noexcept {
 std::string_view layoutPreferenceDisplayName(LayoutPreference pref) noexcept {
     switch (pref) {
     case LayoutPreference::Tv: return "TV (10-Foot + Actions Rail)";
-    case LayoutPreference::Phone: return "Phone (Tap + Hold Actions)";
+    case LayoutPreference::Phone: return "Phone (Full List)";
     default: return "Auto (TV / Phone)";
     }
 }

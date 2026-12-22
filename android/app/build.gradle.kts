@@ -27,7 +27,6 @@ android {
                 arguments += listOf(
                     "-DANDROID_STL=c++_static",
                     "-DFILEBLAST_BUILD_TESTS=OFF",
-                    "-DFILEBLAST_USE_BUNDLED_SDL3=ON",
                     "-DKITFS_ENABLE_CURL=OFF"
                 )
             }
