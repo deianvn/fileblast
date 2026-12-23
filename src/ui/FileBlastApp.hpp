@@ -162,7 +162,6 @@ private:
     void handlePreviewTap(float wx, float wy);
     void handleSettingsCommand(platform::UiCommand cmd);
     void handleSettingsTap(float wx, float wy);
-    bool handleBrowserHeaderPillTap(float wx, float wy);
 
     void renderFrame();
     void renderBrowser(kit2d::Graphics& g, int uiW, int uiH);

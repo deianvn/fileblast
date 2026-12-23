@@ -206,6 +206,13 @@ bool FileBlastApp::initialize(const LaunchOptions& options, std::string* errorOu
     browser.showHiddenFiles = showHiddenFiles_;
     browser.asyncOperations = !options.hidden;
     auto& callbacks = browser.callbacks;
+    callbacks.onSettingsChanged = [this](bool showHidden, kitfs::TextEncoding encoding) {
+        showHiddenFiles_ = showHidden;
+        selectedFsEncoding_ = encoding;
+        config_->setShowHiddenFiles(showHidden);
+        config_->setDefaultFilenameEncoding(std::string(kitfs::textEncodingKey(encoding)));
+        config_->save();
+    };
     callbacks.onOpenFile = [this](kitfs::Resource resource) {
         handleFileOpened(std::move(resource));
     };
@@ -588,8 +595,7 @@ void FileBlastApp::openPreviewExternally() {
 }
 
 void FileBlastApp::openSettingsModal() {
-    settingsIndex_ = 0;
-    activeModal_ = ActiveModal::Settings;
+    if (browserView_) browserView_->controller().openSettings();
 }
 
 void FileBlastApp::openAddSourceModal() {
@@ -742,10 +748,7 @@ void FileBlastApp::dispatchCommand(platform::UiCommand cmd) {
 
     if (!browserView_) return;
     auto& ctrl = browserView_->controller();
-    const bool inModal = ctrl.isBusy() || ctrl.hasContextPopup() ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::DeleteConfirmation;
+    const bool inModal = ctrl.hasOverlay();
 
     switch (cmd) {
     case platform::UiCommand::Up: ctrl.handleCommand(kitfs::ui::NavCommand::Up); break;
@@ -755,7 +758,8 @@ void FileBlastApp::dispatchCommand(platform::UiCommand cmd) {
     case platform::UiCommand::Confirm: ctrl.handleCommand(kitfs::ui::NavCommand::Confirm); break;
     case platform::UiCommand::Back: ctrl.handleCommand(kitfs::ui::NavCommand::Back); break;
     case platform::UiCommand::Settings:
-        if (!inModal) openSettingsModal();
+        if (ctrl.focusPane() == kitfs::ui::FocusPane::SettingsRail) ctrl.closeSettings();
+        else if (!inModal) openSettingsModal();
         break;
     case platform::UiCommand::CycleEncoding:
         if (!inModal) cycleFilenameEncoding(+1);
@@ -819,10 +823,6 @@ void FileBlastApp::dispatchTouch(platform::TouchEventPhase phase, float x, float
     }
 
     if (!browserView_) return;
-    if (phase == platform::TouchEventPhase::Up && handleBrowserHeaderPillTap(world.x, world.y)) {
-        browserView_->handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Cancel});
-        return;
-    }
     browserView_->handleInput(kit2d::TouchEvent {phase, x, y, fromMouse}, &uiViewport_);
 }
 
@@ -849,38 +849,9 @@ void FileBlastApp::dispatchPointer(const platform::PointerEvent& ptr) {
     }
 
     if (!browserView_) return;
-    if (ptr.leftClick && handleBrowserHeaderPillTap(world.x, world.y)) {
-        return;
-    }
     browserView_->handleInput(ptr, &uiViewport_);
 }
 
-bool FileBlastApp::handleBrowserHeaderPillTap(float wx, float wy) {
-    if (!browserView_ || activeModal_ != ActiveModal::None) return false;
-    const auto& ctrl = browserView_->controller();
-    if (ctrl.hasOverlay()) return false;
-
-    if (isPhoneLayout()) {
-        const kit2d::Rect setBtn { logicalW_ - 82, 11, 70, 30 };
-        if (pointInRect(wx, wy, setBtn)) {
-            openSettingsModal();
-            return true;
-        }
-        return false;
-    }
-
-    const kit2d::Rect setBtn { logicalW_ - 140, 46, 120, 28 };
-    const kit2d::Rect encBtn { logicalW_ - 294, 46, 146, 28 };
-    if (pointInRect(wx, wy, setBtn)) {
-        openSettingsModal();
-        return true;
-    }
-    if (pointInRect(wx, wy, encBtn)) {
-        cycleFilenameEncoding(+1);
-        return true;
-    }
-    return false;
-}
 
 std::vector<FileBlastApp::AddSourceModalState::Field> FileBlastApp::visibleAddSourceFields() const {
     const auto& proto = kSourceProtos[static_cast<std::size_t>(addSourceModal_.protocolIndex)];
@@ -1432,45 +1403,6 @@ void FileBlastApp::renderBrowser(kit2d::Graphics& g, int uiW, int uiH) {
     browserView_->render(spriteBatch_, kit2d::Rect { 0, 0, uiW, uiH });
     spriteBatch_.end();
 
-    if (activeModal_ != ActiveModal::None) return;
-    const auto& ctrl = browserView_->controller();
-    if (ctrl.hasOverlay()) return;
-
-    if (isPhoneLayout()) {
-        // Compact thumb-tappable Settings button in top-right header
-        const kit2d::Rect setBtn { uiW - 82, 11, 70, 30 };
-        g.setColor(24, 38, 64, 240);
-        g.fillRect(setBtn);
-        g.setColor(56, 189, 248, 255);
-        g.drawRect(setBtn);
-        BitmapFont::drawTextCentered(g, "SET", setBtn.x + setBtn.width / 2, setBtn.y + 8, 2, 241, 245, 249);
-    } else {
-        // TV/Desktop header pills in reserved right slot of row 2
-        std::string keyUpper(kitfs::textEncodingKey(selectedFsEncoding_));
-        std::transform(keyUpper.begin(), keyUpper.end(), keyUpper.begin(), [](unsigned char c) {
-            return static_cast<char>(std::toupper(c));
-        });
-        const kit2d::Rect encBtn { uiW - 294, 46, 146, 28 };
-        g.setColor(20, 32, 54, 238);
-        g.fillRect(encBtn);
-        g.setColor(selectedFsEncoding_ == kitfs::TextEncoding::Auto ? 52 : 56,
-                   selectedFsEncoding_ == kitfs::TextEncoding::Auto ? 74 : 189,
-                   selectedFsEncoding_ == kitfs::TextEncoding::Auto ? 108 : 248,
-                   255);
-        g.drawRect(encBtn);
-        BitmapFont::drawTextCentered(
-            g, "ENC:" + keyUpper, encBtn.x + encBtn.width / 2, encBtn.y + 7, 2, 241, 245, 249
-        );
-
-        const kit2d::Rect setBtn { uiW - 140, 46, 120, 28 };
-        g.setColor(20, 32, 54, 238);
-        g.fillRect(setBtn);
-        g.setColor(56, 189, 248, 255);
-        g.drawRect(setBtn);
-        BitmapFont::drawTextCentered(
-            g, "MENU [M]", setBtn.x + setBtn.width / 2, setBtn.y + 7, 2, 241, 245, 249
-        );
-    }
 }
 
 void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {

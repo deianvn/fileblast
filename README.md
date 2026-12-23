@@ -20,7 +20,7 @@ FileBlast automatically uses **KitFS TV layout** on TVs (Android TV, Apple TV, l
 
 - **Adaptive TV & Phone Experience**:
   - **TV Layout (`kitfs::ui::LayoutMode::Tv`)**: 10-foot landscape UI (`1280×720`) with D-Pad / TV remote / gamepad navigation and a persistent right-hand **Actions Rail** (`Open With`, `Extract`, `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`).
-  - **Phone Layout (`kitfs::ui::LayoutMode::Phone`)**: Portrait-friendly full-width list with tap navigation, smooth vertical finger drag-scrolling, top-left **`< BACK`** button, **hold finger (`~0.45s`)** on any file/folder to open the bottom **Context Actions Sheet** (with `Open With...`, `Extract`, Copy/Cut/Paste, visual progress bar & haptic buzz), and a floating bottom bar for **Multi-Select** and **Paste Here**.
+  - **Phone Layout (`kitfs::ui::LayoutMode::Phone`)**: Portrait-friendly full-width list with tap navigation, pixel-smooth vertical dragging and decelerating flick momentum (touch again to stop without opening an item), top-left **`< BACK`** button, **hold finger (`~0.45s`)** on any file/folder to open the bottom **Context Actions Sheet** (with `Open With...`, `Extract`, Copy/Cut/Paste, visual progress bar & haptic buzz), and a floating bottom bar for **Multi-Select** and **Paste Here**.
   - Auto-detects Apple TV / Android TV vs iOS / Android phones, and adapts live on desktop when resizing the window or using `--phone` / `--tv`.
 - **Network & Local File Management**:
   - **LAN Server Auto-Discovery**: Finds local **SMB**, **WebDAV/WebDAVS**, and **FTP/FTPS** servers automatically via Bonjour/mDNS and fast subnet probing.
@@ -62,12 +62,12 @@ unavailable on Android/tvOS and builds without a native integration.
 |---|---|
 | `Up` / `Down` | Move through files & folders |
 | `Right` | Enter Actions Rail (`Open With`, `Extract` / `Extract (Auto)` on `.zip`/`.rar`, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
-| `Left` | Return from Actions Rail to File List |
+| `Left` | Open Settings from the File List; return from Actions to files |
 | `Enter` / `Space` / Gamepad `A` | Open folder/file (or toggle item in Select mode) |
 | `Escape` / `Backspace` / Gamepad `B` | Go up / close modal / exit Select mode |
 | `E` | Cycle default filename encoding (`Auto`, `CP1251`, `CP1253`, ...) |
 | `H` | Toggle hidden files (`.*`) |
-| `M` / `Tab` / Gamepad `Start` | Open FileBlast Settings (Layout, Encoding, Hidden Files) |
+| `M` / `Tab` / Gamepad `Start` | Open or close KitFS Settings (Filename Encoding, Hidden Files) |
 | `F` | Toggle Fullscreen |
 
 ### Phone Mode (Touchscreen)
@@ -77,7 +77,7 @@ unavailable on Android/tvOS and builds without a native integration.
 | **Drag vertically** | Scroll file list or text preview smoothly |
 | **Hold finger (`~0.45s`)** on a file/folder | Open the bottom **Context Actions Sheet** (`Open With...`, `Extract Here` / `Extract (Auto Subfolder)` for `.zip`/`.rar`, plus Copy, Cut, Paste, Select Multiple, Favourite, Copy Path) |
 | **Tap `< BACK`** | Go up one folder |
-| **Tap `SET` / `ENC` pill** | Open Settings or cycle filename encoding |
+| **Tap top-right settings icon** | Open KitFS Settings for filename encoding and hidden files |
 
 ## Build & Test
 
@@ -88,6 +88,16 @@ stage the launcher from that Kit2D checkout before the Gradle build:
 ```sh
 cmake -DKIT2D_DEPENDENCY_DIR="$PWD/.deps" -DKIT2D_EXTENDED_IMAGES=OFF -P ../kit2d/cmake-modules/PrepareAndroid.cmake
 ```
+
+Build one universal debug APK for ARM64 (`arm64-v8a`) and ARM32 (`armeabi-v7a`):
+
+```sh
+cd android
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+For desktop builds, run from the repository root:
 
 ```sh
 cmake -S . -B build

@@ -256,12 +256,10 @@ void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
         app.dispatchCommand(UiCommand::Back);
         FB_REQUIRE(app.activeModal() == ActiveModal::None, "Closed preview modal");
 
-        // Open Settings modal with M / Settings command and toggle Hidden Files!
+        // Open shared Settings with M and toggle Hidden Files (the first row).
         app.dispatchCommand(UiCommand::Settings);
-        FB_REQUIRE(app.activeModal() == ActiveModal::Settings, "Opened Settings modal");
+        FB_REQUIRE(app.browserController()->focusPane() == kitfs::ui::FocusPane::SettingsRail, "Opened KitFS Settings sidebar");
         app.renderSingleFrame();
-        app.dispatchCommand(UiCommand::Down); // Encoding
-        app.dispatchCommand(UiCommand::Down); // Hidden Files
         app.dispatchCommand(UiCommand::Confirm);
         FB_REQUIRE(app.showHiddenFiles(), "Toggled hidden files ON");
         app.dispatchCommand(UiCommand::Back);
@@ -466,6 +464,22 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     app.browserController()->scrollByRows(-app.browserController()->scrollOffset());
     app.renderSingleFrame();
 
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, 520.0f);
+    app.tickFrame(0.016f);
+    app.dispatchTouch(TouchEventPhase::Move, 200.0f, 480.0f);
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, 480.0f);
+    const int releasedOffset = app.browserController()->scrollOffset();
+    app.tickFrame(0.1f);
+    FB_REQUIRE(app.browserController()->scrollOffset() > releasedOffset, "Phone flick coasts in the embedded browser");
+    app.dispatchTouch(TouchEventPhase::Down, 200.0f, 400.0f);
+    const int stoppedOffset = app.browserController()->scrollOffset();
+    app.dispatchTouch(TouchEventPhase::Up, 200.0f, 400.0f);
+    app.tickFrame(0.1f);
+    FB_REQUIRE(app.browserController()->scrollOffset() == stoppedOffset, "Touch stops embedded browser momentum");
+    FB_REQUIRE(phoneDirectOpens.size() == 1, "Stopping momentum did not open a file");
+    app.browserController()->scrollByRows(-app.browserController()->scrollOffset());
+    app.renderSingleFrame();
+
     // 4. Hold finger (~0.50s) over item_10.txt (slot 2) -> opens Context Actions sheet -> Copy -> Paste in 'copied'!
     app.dispatchTouch(TouchEventPhase::Down, 200.0f, rowCenterY(2));
     app.tickFrame(0.50f);
@@ -507,10 +521,10 @@ void testPhoneLayoutTapNavigateDragScrollAndLongPressActions() {
     app.dispatchTouch(TouchEventPhase::Up, 120.0f, 787.0f);
     FB_REQUIRE(std::filesystem::exists(destDir / "item_10.txt"), "Pasted file into 'copied' via Phone Paste bar");
 
-    // 5. Tap top-right "SET" header button -> opens Settings modal!
+    // 5. Tap the top-right KitFS settings icon.
     app.dispatchTouch(TouchEventPhase::Down, 435.0f, 25.0f);
     app.dispatchTouch(TouchEventPhase::Up, 435.0f, 25.0f);
-    FB_REQUIRE(app.activeModal() == ActiveModal::Settings, "Tap 'SET' opened FileBlast Settings on Phone");
+    FB_REQUIRE(app.activeModal() == ActiveModal::None && app.browserController()->focusPane() == kitfs::ui::FocusPane::SettingsRail, "Phone icon opens the shared KitFS Settings panel");
     app.renderSingleFrame();
     app.dispatchCommand(UiCommand::Back);
 

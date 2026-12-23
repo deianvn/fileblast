@@ -18,7 +18,7 @@ android {
         versionName = "0.1.0"
 
         ndk {
-            abiFilters += setOf("arm64-v8a")
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a")
         }
 
         externalNativeBuild {
