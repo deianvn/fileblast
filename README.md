@@ -81,13 +81,25 @@ unavailable on Android/tvOS and builds without a native integration.
 
 ## Build & Test
 
-Use matching KitFS 0.2 and Kit2D 0.7.1 checkouts beside FileBlast, or set
+Use matching KitFS v0.1 and Kit2D 0.8 checkouts beside FileBlast, or set
 `FILEBLAST_KITFS_SOURCE_DIR` and `FILEBLAST_KIT2D_SOURCE_DIR`. For Android,
 stage the launcher from that Kit2D checkout before the Gradle build:
 
 ```sh
 cmake -DKIT2D_DEPENDENCY_DIR="$PWD/.deps" -DKIT2D_EXTENDED_IMAGES=OFF -P ../kit2d/cmake-modules/PrepareAndroid.cmake
 ```
+
+Android builds enable KitFS's bundled curl/Mbed TLS backend for WebDAV/WebDAVS
+and FTP/FTPS on both ARM ABIs. The first native configure downloads the pinned
+dependencies. HTTPS uses the device's system CA certificates and verifies the
+server hostname; untrusted/self-signed servers are rejected.
+
+Both Add Source and reconnect sign-in put Username/Password before the primary
+buttons, followed by Save credentials (checked by default). Advanced is collapsed
+initially: Add Source keeps the optional label, SMB domain and filename encoding
+there; reconnect sign-in exposes Advanced when an SMB domain is applicable.
+Protocol and server/path remain visible in Add Source. Collapsing Advanced
+preserves its values.
 
 Build one universal debug APK for ARM64 (`arm64-v8a`) and ARM32 (`armeabi-v7a`):
 

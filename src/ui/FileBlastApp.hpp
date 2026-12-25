@@ -114,6 +114,7 @@ private:
             FilenameEncoding = 7,
             Submit = 8,
             Cancel = 9,
+            Advanced = 10,
         };
 
         bool open { false };
@@ -124,12 +125,20 @@ private:
         std::string password;
         std::string domain;
         bool saveCredentials { true };
+        bool advancedOpen { false };
         int filenameEncodingIndex { 0 }; // 0=App Default, 1..N=supportedTextEncodings()
         Field focusedField { Field::Location };
         bool oskOpen { false };
         int oskRow { 1 };
         int oskCol { 0 };
         bool oskUpper { false };
+    };
+
+    struct AddSourceLayout {
+        kit2d::Rect panel;
+        std::vector<std::pair<AddSourceModalState::Field, kit2d::Rect>> fields;
+        int labelWidth;
+        int keyboardY;
     };
 
     struct PreviewModalState {
@@ -152,6 +161,7 @@ private:
     void openPreviewExternally();
 
     std::vector<AddSourceModalState::Field> visibleAddSourceFields() const;
+    AddSourceLayout computeAddSourceLayout(int width, int height) const;
     std::string* activeAddSourceTextBuffer();
     void handleAddSourceCommand(platform::UiCommand cmd);
     void handleAddSourceOskCommand(platform::UiCommand cmd);

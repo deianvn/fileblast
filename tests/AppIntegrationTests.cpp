@@ -183,9 +183,6 @@ void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
         for (char c : std::string("user")) app.dispatchTextChar(c);
         app.dispatchCommand(UiCommand::Down); // Pass
         for (char c : std::string("pass")) app.dispatchTextChar(c);
-        app.dispatchCommand(UiCommand::Down); // Domain
-        app.dispatchCommand(UiCommand::Down); // Save Login
-        app.dispatchCommand(UiCommand::Down); // Encoding
         app.dispatchCommand(UiCommand::Down); // Add & Open
         app.dispatchCommand(UiCommand::Confirm);
 
@@ -194,6 +191,8 @@ void testTvLayoutSmbRegisterCp1251PreviewAndSettings() {
             app.browserController()->currentDirectory().toString(false) == "smb://192.168.1.50/Files",
             "Opened registered SMB share"
         );
+        FB_REQUIRE(app.fileSystem().credentials().hasSavedCredentialsForUri(
+            app.browserController()->currentDirectory()), "Save credentials is checked by default");
 
         // Verify CP1251 Cyrillic filename decoded cleanly & opens in Unicode Text Preview!
         int noteIdx = -1;
@@ -765,11 +764,78 @@ void testMovieBlastDefaultVideoHandoffAndOpenWithChooser() {
     std::filesystem::remove_all(root);
 }
 
+void testAddSourceAdvancedOptionsAndSaveCheckbox() {
+    const auto dataDir = std::filesystem::temp_directory_path() / "fileblast_advanced_source_test";
+    std::filesystem::remove_all(dataDir);
+    {
+        LaunchOptions opts;
+        opts.dataDirOverride = dataDir;
+        opts.layoutOverride = LayoutPreference::Tv;
+        opts.hidden = true;
+        FileBlastApp app;
+        std::string err;
+        FB_REQUIRE(app.initialize(opts, &err), "Initialize source form test: " + err);
+        app.fileSystem().registerBackend("smb", std::make_shared<MockSmbFileBackend>());
+        app.openAddSourceModal();
+        for (char c : std::string("nas.local/Files")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down);
+        for (char c : std::string("user")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down);
+        for (char c : std::string("pass")) app.dispatchTextChar(c);
+        app.renderSingleFrame();
+
+        app.dispatchPointer({640, 520, true, false});
+        app.renderSingleFrame();
+        app.dispatchCommand(UiCommand::Down); // Label
+        for (char c : std::string("Living Room")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down); // Domain
+        for (char c : std::string("WORKGROUP")) app.dispatchTextChar(c);
+        app.dispatchCommand(UiCommand::Down); // Filename encoding
+        app.dispatchCommand(UiCommand::Right);
+        const auto expectedEncoding = kitfs::supportedTextEncodings().front().encoding;
+        app.dispatchCommand(UiCommand::Up); // Domain
+        app.dispatchCommand(UiCommand::Up); // Label
+        app.dispatchCommand(UiCommand::Up); // Advanced
+        app.dispatchCommand(UiCommand::Confirm); // Collapse without discarding changes
+        app.renderSingleFrame();
+        app.dispatchPointer({640, 475, true, false}); // Uncheck Save credentials below buttons
+        app.dispatchCommand(UiCommand::Up); // Cancel
+        app.dispatchCommand(UiCommand::Up); // Add & Open
+        app.dispatchCommand(UiCommand::Confirm);
+        FB_REQUIRE(app.activeModal() == ActiveModal::None, "Submit remains above the optional controls");
+        const auto uri = kitfs::Uri::parse("smb://nas.local/Files").value();
+        const auto mount = app.fileSystem().findMountForUri(uri);
+        FB_REQUIRE(mount && mount->label == "Living Room", "Collapsed label is submitted");
+        FB_REQUIRE(mount->filenameEncoding == expectedEncoding, "Collapsed encoding is submitted");
+        const auto creds = app.fileSystem().credentials().findForUri(uri);
+        FB_REQUIRE(creds && creds->domain == "WORKGROUP", "Collapsed domain is submitted");
+        FB_REQUIRE(!app.fileSystem().credentials().hasSavedCredentialsForUri(uri),
+                   "Unchecked credentials remain session-only");
+        app.shutdown();
+    }
+    {
+        LaunchOptions opts;
+        opts.dataDirOverride = dataDir;
+        opts.hidden = true;
+        FileBlastApp app;
+        std::string err;
+        FB_REQUIRE(app.initialize(opts, &err), "Reload source form test: " + err);
+        const auto uri = kitfs::Uri::parse("smb://nas.local/Files").value();
+        FB_REQUIRE(!app.fileSystem().credentials().findForUri(uri),
+                   "Unchecked credentials are not reloaded from disk");
+        const auto mount = app.fileSystem().findMountForUri(uri);
+        FB_REQUIRE(mount && mount->label == "Living Room", "Advanced mount settings persist");
+        app.shutdown();
+    }
+    std::filesystem::remove_all(dataDir);
+}
+
 void runAll() {
     testTvLayoutSmbRegisterCp1251PreviewAndSettings();
     testDesktopMouseActions();
     testPhoneLayoutTapNavigateDragScrollAndLongPressActions();
     testMovieBlastDefaultVideoHandoffAndOpenWithChooser();
+    testAddSourceAdvancedOptionsAndSaveCheckbox();
 }
 
 } // namespace

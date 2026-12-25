@@ -36,7 +36,7 @@ else()
     FetchContent_Declare(
         kitfs
         GIT_REPOSITORY https://github.com/deianvn/kitfs.git
-        GIT_TAG main
+        GIT_TAG v0.1
         GIT_SHALLOW TRUE
     )
 endif()

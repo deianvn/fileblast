@@ -27,7 +27,8 @@ android {
                 arguments += listOf(
                     "-DANDROID_STL=c++_static",
                     "-DFILEBLAST_BUILD_TESTS=OFF",
-                    "-DKITFS_ENABLE_CURL=OFF"
+                    "-DKITFS_ENABLE_CURL=ON",
+                    "-DKITFS_FETCH_CURL=ON"
                 )
             }
         }

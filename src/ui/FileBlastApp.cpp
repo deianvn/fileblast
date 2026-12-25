@@ -857,21 +857,52 @@ std::vector<FileBlastApp::AddSourceModalState::Field> FileBlastApp::visibleAddSo
     const auto& proto = kSourceProtos[static_cast<std::size_t>(addSourceModal_.protocolIndex)];
     std::vector<AddSourceModalState::Field> fields {
         AddSourceModalState::Field::Protocol,
-        AddSourceModalState::Field::Label,
         AddSourceModalState::Field::Location,
     };
     if (proto.isRemote) {
         fields.push_back(AddSourceModalState::Field::Username);
         fields.push_back(AddSourceModalState::Field::Password);
-        if (proto.isSmb) {
-            fields.push_back(AddSourceModalState::Field::Domain);
-        }
-        fields.push_back(AddSourceModalState::Field::SaveCredentials);
-        fields.push_back(AddSourceModalState::Field::FilenameEncoding);
     }
     fields.push_back(AddSourceModalState::Field::Submit);
     fields.push_back(AddSourceModalState::Field::Cancel);
+    if (proto.isRemote) fields.push_back(AddSourceModalState::Field::SaveCredentials);
+    fields.push_back(AddSourceModalState::Field::Advanced);
+    if (addSourceModal_.advancedOpen) {
+        fields.push_back(AddSourceModalState::Field::Label);
+        if (proto.isSmb) fields.push_back(AddSourceModalState::Field::Domain);
+        if (proto.isRemote) fields.push_back(AddSourceModalState::Field::FilenameEncoding);
+    }
     return fields;
+}
+
+FileBlastApp::AddSourceLayout FileBlastApp::computeAddSourceLayout(int width, int height) const {
+    using Field = AddSourceModalState::Field;
+    const auto fields = visibleAddSourceFields();
+    const int keyboardHeight = addSourceModal_.oskOpen ? 178 : 0;
+    const int rows = static_cast<int>(fields.size()) - 2;
+    const int pitch = std::min(width < 600 ? 40 : 44, (height - 172 - keyboardHeight) / rows);
+    const int mw = std::min(780, width - 24);
+    const int mh = 148 + rows * pitch + keyboardHeight;
+    const int mx = (width - mw) / 2;
+    const int my = std::max(12, (height - mh) / 2);
+    AddSourceLayout layout {{mx, my, mw, mh}, {}, width < 600 ? 116 : 196, 0};
+    int y = my + 74;
+    const int buttonW = (mw - 52) / 2;
+    for (auto field : fields) {
+        if (field == Field::Submit) {
+            layout.fields.push_back({field, {mx + 18, y + 8, buttonW, 42}});
+        } else if (field == Field::Cancel) {
+            layout.fields.push_back({field, {mx + 34 + buttonW, y + 8, buttonW, 42}});
+            y += 58;
+        } else {
+            const bool fullWidth = field == Field::SaveCredentials || field == Field::Advanced;
+            const int inset = fullWidth ? 18 : layout.labelWidth;
+            layout.fields.push_back({field, {mx + inset, y, mw - inset - 18, pitch - 6}});
+            y += pitch;
+        }
+    }
+    layout.keyboardY = y + 8;
+    return layout;
 }
 
 std::string* FileBlastApp::activeAddSourceTextBuffer() {
@@ -1052,6 +1083,8 @@ void FileBlastApp::handleAddSourceCommand(platform::UiCommand cmd) {
             clampFocus();
         } else if (addSourceModal_.focusedField == AddSourceModalState::Field::SaveCredentials) {
             addSourceModal_.saveCredentials = !addSourceModal_.saveCredentials;
+        } else if (addSourceModal_.focusedField == AddSourceModalState::Field::Advanced) {
+            addSourceModal_.advancedOpen = false;
         } else if (addSourceModal_.focusedField == AddSourceModalState::Field::FilenameEncoding) {
             const int eCount = static_cast<int>(kitfs::supportedTextEncodings().size()) + 1;
             addSourceModal_.filenameEncodingIndex =
@@ -1065,6 +1098,8 @@ void FileBlastApp::handleAddSourceCommand(platform::UiCommand cmd) {
             clampFocus();
         } else if (addSourceModal_.focusedField == AddSourceModalState::Field::SaveCredentials) {
             addSourceModal_.saveCredentials = !addSourceModal_.saveCredentials;
+        } else if (addSourceModal_.focusedField == AddSourceModalState::Field::Advanced) {
+            addSourceModal_.advancedOpen = true;
         } else if (addSourceModal_.focusedField == AddSourceModalState::Field::FilenameEncoding) {
             const int eCount = static_cast<int>(kitfs::supportedTextEncodings().size()) + 1;
             addSourceModal_.filenameEncodingIndex =
@@ -1081,6 +1116,9 @@ void FileBlastApp::handleAddSourceCommand(platform::UiCommand cmd) {
         }
         case AddSourceModalState::Field::SaveCredentials:
             addSourceModal_.saveCredentials = !addSourceModal_.saveCredentials;
+            break;
+        case AddSourceModalState::Field::Advanced:
+            addSourceModal_.advancedOpen = !addSourceModal_.advancedOpen;
             break;
         case AddSourceModalState::Field::FilenameEncoding: {
             const int eCount = static_cast<int>(kitfs::supportedTextEncodings().size()) + 1;
@@ -1112,31 +1150,26 @@ void FileBlastApp::handleAddSourceCommand(platform::UiCommand cmd) {
 }
 
 void FileBlastApp::handleAddSourceTap(float wx, float wy, bool openOskOnFieldTap) {
-    const auto& proto = kSourceProtos[static_cast<std::size_t>(addSourceModal_.protocolIndex)];
-    const int fieldRows = proto.isRemote ? (proto.isSmb ? 8 : 7) : 3;
-    const int mw = std::min(780, logicalW_ - 24);
-    const int rowPitch = (logicalW_ < 600) ? 40 : 44;
-    const int baseH = 148 + fieldRows * rowPitch;
-    const int mh = addSourceModal_.oskOpen ? (baseH + 178) : baseH;
-    const int mx = (logicalW_ - mw) / 2;
-    const int my = std::max(12, (logicalH_ - mh) / 2);
-    const int labelW = (logicalW_ < 600) ? 116 : 196;
-
-    const auto fields = visibleAddSourceFields();
-    int fy = my + 74;
-    for (auto f : fields) {
-        if (f == AddSourceModalState::Field::Submit || f == AddSourceModalState::Field::Cancel) continue;
-        if (pointInRect(wx, wy, { mx + labelW, fy, mw - labelW - 18, rowPitch - 6 })) {
+    const auto layout = computeAddSourceLayout(logicalW_, logicalH_);
+    const int mx = layout.panel.x;
+    const int mw = layout.panel.width;
+    for (const auto& [f, rect] : layout.fields) {
+        if (pointInRect(wx, wy, rect)) {
             addSourceModal_.focusedField = f;
+            addSourceModal_.oskOpen = false;
             if (f == AddSourceModalState::Field::Protocol) {
-                addSourceModal_.oskOpen = false;
                 const int pCount = static_cast<int>(kSourceProtos.size());
                 addSourceModal_.protocolIndex = (addSourceModal_.protocolIndex + 1) % pCount;
             } else if (f == AddSourceModalState::Field::SaveCredentials) {
-                addSourceModal_.oskOpen = false;
                 addSourceModal_.saveCredentials = !addSourceModal_.saveCredentials;
+            } else if (f == AddSourceModalState::Field::Advanced) {
+                addSourceModal_.advancedOpen = !addSourceModal_.advancedOpen;
+            } else if (f == AddSourceModalState::Field::Submit) {
+                submitAddSourceModal();
+            } else if (f == AddSourceModalState::Field::Cancel) {
+                addSourceModal_.open = false;
+                activeModal_ = ActiveModal::None;
             } else if (f == AddSourceModalState::Field::FilenameEncoding) {
-                addSourceModal_.oskOpen = false;
                 const int eCount = static_cast<int>(kitfs::supportedTextEncodings().size()) + 1;
                 addSourceModal_.filenameEncodingIndex =
                     (addSourceModal_.filenameEncodingIndex + 1) % eCount;
@@ -1145,25 +1178,11 @@ void FileBlastApp::handleAddSourceTap(float wx, float wy, bool openOskOnFieldTap
             }
             return;
         }
-        fy += rowPitch;
-    }
-
-    const int btnY = fy + 8;
-    const int btnW = (mw - 52) / 2;
-    if (pointInRect(wx, wy, { mx + 18, btnY, btnW, 42 })) {
-        submitAddSourceModal();
-        return;
-    }
-    if (pointInRect(wx, wy, { mx + 34 + btnW, btnY, btnW, 42 })) {
-        addSourceModal_.open = false;
-        addSourceModal_.oskOpen = false;
-        activeModal_ = ActiveModal::None;
-        return;
     }
 
     if (addSourceModal_.oskOpen) {
         const auto& rows = kitfs::ui::BrowserController::oskRows(addSourceModal_.oskUpper);
-        const int oskY = btnY + 52;
+        const int oskY = layout.keyboardY;
         constexpr int keyH = 28;
         constexpr int keyGap = 4;
         for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -1410,14 +1429,9 @@ void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {
     g.fillRect({ 0, 0, uiW, uiH });
 
     const auto& proto = kSourceProtos[static_cast<std::size_t>(addSourceModal_.protocolIndex)];
-    const int fieldRows = proto.isRemote ? (proto.isSmb ? 8 : 7) : 3;
-    const int mw = std::min(780, uiW - 24);
-    const int rowPitch = (uiW < 600) ? 40 : 44;
-    const int baseH = 148 + fieldRows * rowPitch;
-    const int mh = addSourceModal_.oskOpen ? (baseH + 178) : baseH;
-    const int mx = (uiW - mw) / 2;
-    const int my = std::max(12, (uiH - mh) / 2);
-    const int labelW = (uiW < 600) ? 116 : 196;
+    const auto layout = computeAddSourceLayout(uiW, uiH);
+    const auto [mx, my, mw, mh] = layout.panel;
+    const int labelW = layout.labelWidth;
     const int maxValChars = std::max(14, (mw - labelW - 36) / 12);
 
     drawPanel(g, { mx, my, mw, mh }, true);
@@ -1438,11 +1452,10 @@ void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {
         184
     );
 
-    auto drawField = [&](int fy, const char* name, const std::string& val, bool isPlaceholder,
+    auto drawField = [&](const kit2d::Rect& box, const char* name, const std::string& val, bool isPlaceholder,
                          AddSourceModalState::Field field) {
         const bool focused = !addSourceModal_.oskOpen && addSourceModal_.focusedField == field;
-        BitmapFont::drawText(g, name, mx + 18, fy + 10, 2, 176, 196, 222);
-        const kit2d::Rect box { mx + labelW, fy, mw - labelW - 18, rowPitch - 6 };
+        BitmapFont::drawText(g, name, mx + 18, box.y + 10, 2, 176, 196, 222);
         drawPanel(g, box, focused);
         std::string display = val;
         if (focused && field != AddSourceModalState::Field::Protocol &&
@@ -1463,63 +1476,75 @@ void FileBlastApp::renderAddSourceModal(kit2d::Graphics& g, int uiW, int uiH) {
         );
     };
 
-    int fy = my + 74;
-    drawField(fy, "PROTOCOL", std::string("< ") + proto.displayName + " >", false, AddSourceModalState::Field::Protocol);
-    fy += rowPitch;
-    drawField(fy, "LABEL", addSourceModal_.label.empty() ? "HOME NAS" : addSourceModal_.label,
-        addSourceModal_.label.empty(), AddSourceModalState::Field::Label);
-    fy += rowPitch;
-    drawField(fy, proto.isSmb ? "HOST/SHR" : (proto.isRemote ? "HOST/DIR" : "PATH"),
-        addSourceModal_.location.empty() ? proto.placeholder : addSourceModal_.location,
-        addSourceModal_.location.empty(), AddSourceModalState::Field::Location);
-    fy += rowPitch;
-
-    if (proto.isRemote) {
-        drawField(fy, "USER", addSourceModal_.username.empty() ? "(GUEST)" : addSourceModal_.username,
-            addSourceModal_.username.empty(), AddSourceModalState::Field::Username);
-        fy += rowPitch;
-        const std::string masked(addSourceModal_.password.size(), '*');
-        drawField(fy, "PASS", masked.empty() ? "(OPT)" : masked, masked.empty(), AddSourceModalState::Field::Password);
-        fy += rowPitch;
-        if (proto.isSmb) {
-            drawField(fy, "DOMAIN", addSourceModal_.domain.empty() ? "(OPT)" : addSourceModal_.domain,
-                addSourceModal_.domain.empty(), AddSourceModalState::Field::Domain);
-            fy += rowPitch;
+    using Field = AddSourceModalState::Field;
+    for (const auto& [field, box] : layout.fields) {
+        const bool focused = !addSourceModal_.oskOpen && addSourceModal_.focusedField == field;
+        switch (field) {
+        case Field::Protocol:
+            drawField(box, "PROTOCOL", std::string("< ") + proto.displayName + " >", false, field);
+            break;
+        case Field::Location:
+            drawField(box, proto.isSmb ? "HOST/SHR" : (proto.isRemote ? "HOST/DIR" : "PATH"),
+                addSourceModal_.location.empty() ? proto.placeholder : addSourceModal_.location,
+                addSourceModal_.location.empty(), field);
+            break;
+        case Field::Username:
+            drawField(box, "USER", addSourceModal_.username.empty() ? "(GUEST)" : addSourceModal_.username,
+                addSourceModal_.username.empty(), field);
+            break;
+        case Field::Password: {
+            const std::string masked(addSourceModal_.password.size(), '*');
+            drawField(box, "PASS", masked.empty() ? "(OPT)" : masked, masked.empty(), field);
+            break;
         }
-        drawField(
-            fy,
-            "SAVE",
-            addSourceModal_.saveCredentials ? "[ON] AUTO-RECONNECT" : "[OFF] SESSION",
-            false,
-            AddSourceModalState::Field::SaveCredentials
-        );
-        fy += rowPitch;
-        std::string encVal;
-        if (addSourceModal_.filenameEncodingIndex == 0) {
-            encVal = "< DEFAULT (" + std::string(kitfs::textEncodingKey(selectedFsEncoding_)) + ") >";
-        } else {
-            const auto& encs = kitfs::supportedTextEncodings();
-            const std::size_t idx = static_cast<std::size_t>(addSourceModal_.filenameEncodingIndex - 1);
-            encVal = "< " + std::string(kitfs::textEncodingDisplayName(
-                idx < encs.size() ? encs[idx].encoding : kitfs::TextEncoding::Auto
-            )) + " >";
+        case Field::Submit:
+        case Field::Cancel:
+            drawPanel(g, box, focused, focused && field == Field::Submit);
+            BitmapFont::drawTextCentered(g, field == Field::Submit ? "ADD & OPEN" : "CANCEL",
+                box.x + box.width / 2, box.y + 14, 2, 241, 245, 249);
+            break;
+        case Field::SaveCredentials:
+            drawPanel(g, box, focused);
+            g.setColor(74, 222, 128, 255);
+            g.drawRect({box.x + 10, box.y + 7, 20, 20});
+            if (addSourceModal_.saveCredentials) {
+                g.drawLine(box.x + 13, box.y + 17, box.x + 18, box.y + 22);
+                g.drawLine(box.x + 18, box.y + 22, box.x + 27, box.y + 11);
+            }
+            BitmapFont::drawText(g, "SAVE CREDENTIALS", box.x + 42, box.y + 10, 2, 241, 245, 249);
+            break;
+        case Field::Advanced:
+            drawPanel(g, box, focused);
+            BitmapFont::drawText(g, addSourceModal_.advancedOpen ? "ADVANCED [-]" : "ADVANCED [+]",
+                box.x + 10, box.y + 10, 2, 176, 196, 222);
+            break;
+        case Field::Label:
+            drawField(box, "LABEL", addSourceModal_.label.empty() ? "HOME NAS" : addSourceModal_.label,
+                addSourceModal_.label.empty(), field);
+            break;
+        case Field::Domain:
+            drawField(box, "DOMAIN", addSourceModal_.domain.empty() ? "(OPT)" : addSourceModal_.domain,
+                addSourceModal_.domain.empty(), field);
+            break;
+        case Field::FilenameEncoding: {
+            std::string value;
+            if (addSourceModal_.filenameEncodingIndex == 0) {
+                value = "< DEFAULT (" + std::string(kitfs::textEncodingKey(selectedFsEncoding_)) + ") >";
+            } else {
+                const auto& encs = kitfs::supportedTextEncodings();
+                const std::size_t idx = static_cast<std::size_t>(addSourceModal_.filenameEncodingIndex - 1);
+                value = "< " + std::string(kitfs::textEncodingDisplayName(
+                    idx < encs.size() ? encs[idx].encoding : kitfs::TextEncoding::Auto)) + " >";
+            }
+            drawField(box, "ENCODING", value, false, field);
+            break;
         }
-        drawField(fy, "ENCODING", encVal, false, AddSourceModalState::Field::FilenameEncoding);
-        fy += rowPitch;
+        }
     }
-
-    const int btnY = fy + 8;
-    const int btnW = (mw - 52) / 2;
-    const bool subFocus = !addSourceModal_.oskOpen && addSourceModal_.focusedField == AddSourceModalState::Field::Submit;
-    const bool canFocus = !addSourceModal_.oskOpen && addSourceModal_.focusedField == AddSourceModalState::Field::Cancel;
-    drawPanel(g, { mx + 18, btnY, btnW, 42 }, subFocus, subFocus);
-    BitmapFont::drawTextCentered(g, "ADD & OPEN", mx + 18 + btnW / 2, btnY + 14, 2, 241, 245, 249);
-    drawPanel(g, { mx + 34 + btnW, btnY, btnW, 42 }, canFocus);
-    BitmapFont::drawTextCentered(g, "CANCEL", mx + 34 + btnW + btnW / 2, btnY + 14, 2, 241, 245, 249);
 
     if (addSourceModal_.oskOpen) {
         const auto& rows = kitfs::ui::BrowserController::oskRows(addSourceModal_.oskUpper);
-        const int oskY = btnY + 52;
+        const int oskY = layout.keyboardY;
         constexpr int keyH = 28;
         constexpr int keyGap = 4;
         for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
